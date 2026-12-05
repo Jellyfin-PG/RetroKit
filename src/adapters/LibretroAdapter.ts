@@ -196,7 +196,11 @@ export class LibretroAdapter extends BaseCoreBridge {
 
   public override async restart(): Promise<void> {
     if (!this._module) return;
-    if (typeof this._module.EmscriptenSendCommand === 'function') {
+    if (typeof this._module._cmd_reset === 'function') {
+      this._module._cmd_reset();
+      this._module._cmd_reset();
+    } else if (typeof this._module.EmscriptenSendCommand === 'function') {
+      this._module.EmscriptenSendCommand('RESET');
       this._module.EmscriptenSendCommand('RESET');
     } else {
       this._dispatchKeyboardFallback(0, 100, true);
