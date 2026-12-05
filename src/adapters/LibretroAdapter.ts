@@ -316,13 +316,13 @@ export class LibretroAdapter extends BaseCoreBridge {
       return true;
     }
 
-    // Direct Libretro C-binding deserialization
+    // Direct Libretro C-binding deserialization (fall through to FS + LOAD_STATE for RetroArch .state files)
     if (typeof this._module._retro_unserialize === 'function') {
       const ptr = this._module._malloc(data.byteLength);
       this._module.HEAPU8.set(data, ptr);
       const success = this._module._retro_unserialize(ptr, data.byteLength);
       this._module._free(ptr);
-      return !!success;
+      if (success) return true;
     }
 
     // RetroArch Web: write state snapshot to virtual FS then dispatch LOAD_STATE
