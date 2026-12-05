@@ -35,7 +35,6 @@ jobs:
             {"name": "genesis_plus_gx", "repo": "https://github.com/libretro/Genesis-Plus-GX.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
             {"name": "picodrive", "repo": "https://github.com/libretro/picodrive.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "pcsx_rearmed", "repo": "https://github.com/libretro/pcsx_rearmed.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
-            {"name": "mednafen_psx_hw", "repo": "https://github.com/libretro/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mednafen_pce_fast", "repo": "https://github.com/libretro/beetle-pce-fast-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
             {"name": "fbneo", "repo": "https://github.com/libretro/FBNeo.git", "build_dir": "src/burner/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mame2003_plus", "repo": "https://github.com/libretro/mame2003-plus-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
@@ -51,10 +50,6 @@ jobs:
             {"name": "opera", "repo": "https://github.com/libretro/opera-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mednafen_pcfx", "repo": "https://github.com/libretro/beetle-pcfx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "gearcoleco", "repo": "https://github.com/drhelius/Gearcoleco.git", "build_dir": "platforms/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
-            {"name": "mupen64plus_next", "repo": "https://github.com/libretro/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "parallel_n64", "repo": "https://github.com/libretro/parallel-n64.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "desmume", "repo": "https://github.com/libretro/desmume.git", "build_dir": "desmume/src/frontend/libretro", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
-            {"name": "melonds", "repo": "https://github.com/libretro/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
