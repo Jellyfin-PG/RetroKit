@@ -108,12 +108,16 @@ jobs:
             FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
             echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
           fi
+          POOL_SIZE=16
+          if [ "${{ matrix.name }}" = "ppsspp" ]; then
+            POOL_SIZE=32
+          fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
-            PTHREAD_POOL_SIZE=16 \
+            PTHREAD_POOL_SIZE="${POOL_SIZE}" \
             ASYNC=1 \
             -j"$(nproc)"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
