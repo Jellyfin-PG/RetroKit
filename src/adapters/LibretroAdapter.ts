@@ -428,7 +428,41 @@ export class LibretroAdapter extends BaseCoreBridge {
       try {
         if (this._module.FS.analyzePath(this._sramPath).exists) {
           const fileData = this._module.FS.readFile(this._sramPath);
-          return new Uint8Array(fileData);
+          if (fileData && fileData.length > 0) {
+            return new Uint8Array(fileData);
+          }
+        }
+      } catch (_) {}
+
+      // Fallback: scan saves directory for any .srm / .mcd / .sav file
+      try {
+        const savesDir = '/home/web_user/retroarch/userdata/saves';
+        if (this._module.FS.analyzePath(savesDir).exists) {
+          const entries: string[] = this._module.FS.readdir(savesDir).filter(
+            (e: string) =>
+              e !== '.' && e !== '..' && /\.(srm|mcd|sav)$/i.test(e),
+          );
+          for (const entry of entries) {
+            const fileData = this._module.FS.readFile(`${savesDir}/${entry}`);
+            if (fileData && fileData.length > 0) {
+              return new Uint8Array(fileData);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Live RETRO_MEMORY_SAVE_RAM (id = 0) fallback
+    if (
+      this._module.HEAPU8 &&
+      typeof this._module._retro_get_memory_data === 'function' &&
+      typeof this._module._retro_get_memory_size === 'function'
+    ) {
+      try {
+        const size = this._module._retro_get_memory_size(0);
+        const ptr = size > 0 ? this._module._retro_get_memory_data(0) : 0;
+        if (ptr && size > 0) {
+          return new Uint8Array(this._module.HEAPU8.subarray(ptr, ptr + size));
         }
       } catch (_) {}
     }
@@ -441,6 +475,7 @@ export class LibretroAdapter extends BaseCoreBridge {
   ): Promise<boolean> {
     if (!this._module || !(data instanceof Uint8Array)) return false;
 
+    let wrote = false;
     if (this._module.FS) {
       try {
         const dir = this._sramPath.substring(
@@ -456,7 +491,7 @@ export class LibretroAdapter extends BaseCoreBridge {
         ) {
           this._module.gameManager.loadSaveFiles();
         }
-        return true;
+        wrote = true;
       } catch (e) {
         console.warn(
           '[LibretroAdapter] Failed to write SRAM to virtual FS:',
@@ -465,7 +500,24 @@ export class LibretroAdapter extends BaseCoreBridge {
       }
     }
 
-    return false;
+    if (
+      this._started &&
+      this._module.HEAPU8 &&
+      typeof this._module._retro_get_memory_data === 'function' &&
+      typeof this._module._retro_get_memory_size === 'function'
+    ) {
+      try {
+        const size = this._module._retro_get_memory_size(0);
+        const ptr = size > 0 ? this._module._retro_get_memory_data(0) : 0;
+        if (ptr && size > 0) {
+          const len = Math.min(size, data.byteLength);
+          this._module.HEAPU8.set(data.subarray(0, len), ptr);
+          wrote = true;
+        }
+      } catch (_) {}
+    }
+
+    return wrote;
   }
 
   public override async rawFlushSram(): Promise<void> {
@@ -475,6 +527,10 @@ export class LibretroAdapter extends BaseCoreBridge {
     ) {
       try {
         this._module.gameManager.saveSaveFiles();
+      } catch (_) {}
+    } else if (typeof this._module?._cmd_savefiles === 'function') {
+      try {
+        this._module._cmd_savefiles();
       } catch (_) {}
     }
   }
