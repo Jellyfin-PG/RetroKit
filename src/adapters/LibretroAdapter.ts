@@ -9,8 +9,11 @@ import {
   buildRetroArchInputConfigLines,
   LIBRETRO_PLAYER_KEYMAPS,
 } from '../data/libretroInputMap';
+import { ArchiveExtractor } from '../utils/ArchiveExtractor';
 import { BaseCoreBridge } from './BaseCoreBridge';
 import type { AdapterContext } from './ICoreAdapter';
+
+let PPSSPP_ASSETS_CACHE: Record<string, Uint8Array> | null = null;
 
 /**
  * LibretroAdapter manages Emscripten-compiled Libretro cores from both
@@ -1074,6 +1077,8 @@ export class LibretroAdapter extends BaseCoreBridge {
       : ['-c', cfgPath, this._romPath];
 
     const isWebGL2Needed = !!CoreRegistry.getCore(this.id)?.needsWebGL2;
+    const ppssppAssets =
+      this.id === 'ppsspp' ? await this._acquirePpssppAssets(baseUrl) : null;
 
     const moduleOverrides: any = {
       canvas: this.context?.canvas,
@@ -1131,6 +1136,10 @@ export class LibretroAdapter extends BaseCoreBridge {
             try {
               mod.FS.writeFile(corePath, new Uint8Array());
             } catch (_) {}
+
+            if (ppssppAssets) {
+              this._injectPpssppAssets(mod.FS, ppssppAssets);
+            }
 
             // Flush any BIOS files registered before module instantiation
             for (const [biosName, biosData] of this._pendingBios.entries()) {
@@ -1313,6 +1322,96 @@ export class LibretroAdapter extends BaseCoreBridge {
       console.error('[LibretroAdapter]', msg, err);
       this.context?.onLog?.(msg, 'error');
       throw new Error(msg);
+    }
+  }
+
+  private async _acquirePpssppAssets(
+    baseUrl: string,
+  ): Promise<Record<string, Uint8Array>> {
+    if (PPSSPP_ASSETS_CACHE) {
+      return PPSSPP_ASSETS_CACHE;
+    }
+
+    const candidates = [
+      baseUrl ? `${baseUrl.replace(/\/$/, '')}/ppsspp-assets.zip` : '',
+      '/emulatorjs-cores/stable/data/cores/ppsspp-assets.zip',
+      'https://cdn.emulatorjs.org/stable/data/cores/ppsspp-assets.zip',
+    ].filter(Boolean);
+
+    this.context?.onLog?.(
+      '[LibretroAdapter] Downloading PPSSPP asset package...',
+      'info',
+    );
+
+    let zipData: Uint8Array | null = null;
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, { headers: this.context?.fetchHeaders });
+        if (res.ok) {
+          zipData = new Uint8Array(await res.arrayBuffer());
+          break;
+        }
+      } catch (_) {}
+    }
+
+    if (!zipData) {
+      throw new Error(
+        `[LibretroAdapter] Failed to download PPSSPP assets from any candidate URL.`,
+      );
+    }
+
+    this.context?.onLog?.(
+      '[LibretroAdapter] Unpacking PPSSPP system assets (ZIP)...',
+      'info',
+    );
+    const unpacked = await ArchiveExtractor.decompress(zipData, 'zip');
+    PPSSPP_ASSETS_CACHE = unpacked;
+    return unpacked;
+  }
+
+  private _injectPpssppAssets(
+    fs: any,
+    assets: Record<string, Uint8Array>,
+  ): void {
+    this._ensureDirectories(fs, '/PPSSPP');
+    this._ensureDirectories(
+      fs,
+      '/home/web_user/retroarch/userdata/system/PPSSPP',
+    );
+
+    for (const [relativePath, data] of Object.entries(assets)) {
+      const cleanRel = relativePath
+        .replace(/\\/g, '/')
+        .replace(/^\.?\/?ppsspp\//i, '');
+      if (!cleanRel) continue;
+
+      if (cleanRel.endsWith('/') || relativePath.endsWith('/')) {
+        const dirRel = cleanRel.replace(/\/$/, '');
+        if (dirRel) {
+          this._ensureDirectories(fs, `/PPSSPP/${dirRel}`);
+          this._ensureDirectories(
+            fs,
+            `/home/web_user/retroarch/userdata/system/PPSSPP/${dirRel}`,
+          );
+        }
+        continue;
+      }
+
+      const target1 = `/PPSSPP/${cleanRel}`;
+      const target2 = `/home/web_user/retroarch/userdata/system/PPSSPP/${cleanRel}`;
+      this._ensureDirectories(
+        fs,
+        target1.substring(0, target1.lastIndexOf('/')),
+      );
+      this._ensureDirectories(
+        fs,
+        target2.substring(0, target2.lastIndexOf('/')),
+      );
+
+      try {
+        fs.writeFile(target1, data);
+        fs.writeFile(target2, data);
+      } catch (_) {}
     }
   }
 

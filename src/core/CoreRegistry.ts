@@ -39,7 +39,7 @@ export class CoreRegistry {
       id: 'ppsspp',
       name: 'Sony PlayStation Portable (PPSSPP)',
       system: 'psp',
-      family: 'emulatorjs',
+      family: 'libretro',
       extensions: ['iso', 'cso', 'pbp', 'elf', 'prx'],
       needsThreads: true,
       needsWebGL2: true,

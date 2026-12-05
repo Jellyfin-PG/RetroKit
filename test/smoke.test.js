@@ -11,7 +11,7 @@ test('CoreRegistry has all expected cores and systems', () => {
 
   const psp = CoreRegistry.getCore('ppsspp');
   assert.ok(psp, 'PPSSPP core should be registered');
-  assert.equal(psp.family, 'emulatorjs');
+  assert.equal(psp.family, 'libretro');
 
   const azahar = CoreRegistry.getCore('azahar');
   assert.ok(azahar, 'Azahar (3DS) core should be registered');
