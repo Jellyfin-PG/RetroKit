@@ -131,6 +131,20 @@ export class LibretroAdapter extends BaseCoreBridge {
             '/home/web_user/retroarch/userdata/retroarch.cfg',
           ];
           this._module.callMain(args);
+          if (
+            this.id === 'pcsx_rearmed' &&
+            typeof this._module._retro_set_controller_port_device === 'function'
+          ) {
+            const setDualShock = () => {
+              try {
+                for (let p = 0; p < 4; p++) {
+                  this._module?._retro_set_controller_port_device?.(p, 517);
+                }
+              } catch (_) {}
+            };
+            setDualShock();
+            setTimeout(setDualShock, 500);
+          }
         } catch (err: any) {
           if (err && err.name !== 'ExitStatus') {
             console.error('[LibretroAdapter] Error starting callMain:', err);
