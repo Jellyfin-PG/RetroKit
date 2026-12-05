@@ -100,8 +100,70 @@ jobs:
           name: libretro-3d-core-${{ matrix.name }}
           path: dist-cores/*
 
+  build-ppsspp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout RetroKit (for RetroArch patch)
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.74'
+
+      - name: Clone RetroArch and apply RetroKit patch
+        run: |
+          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          cd retroarch
+          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+
+      - name: Clone and compile PPSSPP
+        run: |
+          git clone --depth 1 --recursive https://github.com/EmulatorJS/ppsspp.git core-src
+          cd core-src/libretro/emscripten
+          bash build_emscripten.sh
+          cd "${{ github.workspace }}/core-src"
+          BC_FILE=$(ls -1 libretro/emscripten/build/*.bc | head -n 1)
+          if [ -z "$BC_FILE" ]; then
+            echo "No ppsspp .bc produced!"
+            exit 1
+          fi
+          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+          mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
+          cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
+          mkdir -p "${{ github.workspace }}/dist-ppsspp"
+          (cd assets && zip -r "${{ github.workspace }}/dist-ppsspp/ppsspp-assets.zip" .)
+
+      - name: Link ppsspp_libretro.js and .wasm
+        run: |
+          cd retroarch
+          FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
+          emmake make -f Makefile.emscripten \
+            LD=em++ \
+            LIBRETRO="ppsspp" \
+            TARGET="ppsspp_libretro.js" \
+            HAVE_THREADS=1 \
+            HAVE_OPENGLES3=1 \
+            INITIAL_HEAP=536870912 \
+            LIBS="-s USE_ZLIB=1 ${FFMPEG_LIBS}" \
+            -j"$(nproc)"
+          cp -f ppsspp_libretro.js ppsspp_libretro.wasm "${{ github.workspace }}/dist-ppsspp/"
+          if [ -f ppsspp_libretro.worker.js ]; then
+            cp -f ppsspp_libretro.worker.js "${{ github.workspace }}/dist-ppsspp/"
+          fi
+
+      - name: Upload PPSSPP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libretro-3d-core-ppsspp
+          path: dist-ppsspp/*
+
   publish:
-    needs: build-core
+    needs: [build-core, build-ppsspp]
     if: ${{ inputs.publish_release == true }}
     runs-on: ubuntu-latest
     permissions:
