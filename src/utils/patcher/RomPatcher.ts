@@ -195,37 +195,30 @@ export class RomPatcher {
       switch (action) {
         case 0: {
           // SourceRead
-          while (length > 0) {
-            output[outputOffset] = rom[outputOffset];
-            outputOffset++;
-            length - 1;
-            break;
-          }
-          // Direct bulk copy
-          const count = (data >> 2) + 1;
           output.set(
-            rom.subarray(outputOffset, outputOffset + count),
+            rom.subarray(outputOffset, outputOffset + length),
             outputOffset,
           );
-          outputOffset += count;
+          outputOffset += length;
           break;
         }
         case 1: {
           // TargetRead
-          const count = (data >> 2) + 1;
-          output.set(patch.subarray(offset, offset + count), outputOffset);
-          offset += count;
-          outputOffset += count;
+          output.set(patch.subarray(offset, offset + length), outputOffset);
+          offset += length;
+          outputOffset += length;
           break;
         }
         case 2: {
           // SourceCopy
           const offsetData = readVlq();
           sourceRelativeOffset += (offsetData & 1 ? -1 : 1) * (offsetData >> 1);
-          const count = (data >> 2) + 1;
-          for (let i = 0; i < count; i++) {
-            output[outputOffset++] = rom[sourceRelativeOffset++];
-          }
+          output.set(
+            rom.subarray(sourceRelativeOffset, sourceRelativeOffset + length),
+            outputOffset,
+          );
+          sourceRelativeOffset += length;
+          outputOffset += length;
           break;
         }
         case 3: {

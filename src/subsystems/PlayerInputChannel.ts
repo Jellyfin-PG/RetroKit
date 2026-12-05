@@ -112,6 +112,7 @@ export class PlayerInputChannel {
    */
   public sendAxis(axis: StandardAxis, value: number): void {
     const clamped = Math.max(-1.0, Math.min(1.0, value));
+    if (this._axisStates.get(axis) === clamped) return;
     this._axisStates.set(axis, clamped);
     const adapter = this._getAdapter();
     if (!adapter) return;
@@ -272,6 +273,13 @@ export class PlayerInputChannel {
     } else {
       this.sendButton(button, false);
     }
+  }
+
+  public destroy(): void {
+    for (const interval of this._turboIntervals.values()) {
+      clearInterval(interval);
+    }
+    this._turboIntervals.clear();
   }
 
   public handleKeyEvent(keyCode: string, pressed: boolean): boolean {

@@ -33,14 +33,17 @@ export class VideoManager implements IVideoManager {
   private _rotation: 0 | 90 | 180 | 270 = 0;
   private _currentShader = 'disabled';
   private _resizeObserver: any = null;
+  private _observedParent: HTMLElement | null = null;
   private _shaderOverlay: HTMLDivElement | null = null;
+  private _onWindowResizeRef: (() => void) | null = null;
 
   constructor(
     private readonly _getAdapter: () => ICoreAdapter | null,
     private readonly _getCanvas: () => HTMLCanvasElement | null,
   ) {
     if (typeof window !== 'undefined') {
-      window.addEventListener('resize', () => this.updateLayout());
+      this._onWindowResizeRef = () => this.updateLayout();
+      window.addEventListener('resize', this._onWindowResizeRef);
     }
   }
 
@@ -157,16 +160,21 @@ export class VideoManager implements IVideoManager {
     const canvas = this._getCanvas();
     if (!canvas || !canvas.style) return;
 
-    // Attach ResizeObserver to canvas parent if not already attached
-    if (
-      typeof ResizeObserver !== 'undefined' &&
-      canvas.parentElement &&
-      !this._resizeObserver
-    ) {
-      try {
-        this._resizeObserver = new ResizeObserver(() => this.updateLayout());
-        this._resizeObserver.observe(canvas.parentElement);
-      } catch (_) {}
+    // Attach ResizeObserver to canvas parent (re-observe if parent changed)
+    if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
+      if (this._observedParent !== canvas.parentElement) {
+        if (this._resizeObserver) {
+          try {
+            this._resizeObserver.disconnect();
+          } catch (_) {}
+          this._resizeObserver = null;
+        }
+        try {
+          this._resizeObserver = new ResizeObserver(() => this.updateLayout());
+          this._resizeObserver.observe(canvas.parentElement);
+          this._observedParent = canvas.parentElement;
+        } catch (_) {}
+      }
     }
 
     const target = this._getDisplayTarget();
@@ -388,12 +396,21 @@ export class VideoManager implements IVideoManager {
   }
 
   public destroy(): void {
+    if (this._onWindowResizeRef && typeof window !== 'undefined') {
+      window.removeEventListener('resize', this._onWindowResizeRef);
+      this._onWindowResizeRef = null;
+    }
     if (this._resizeObserver) {
       try {
         this._resizeObserver.disconnect();
       } catch (_) {}
       this._resizeObserver = null;
     }
+    this._observedParent = null;
+    if (this._shaderOverlay && this._shaderOverlay.parentNode) {
+      this._shaderOverlay.parentNode.removeChild(this._shaderOverlay);
+    }
+    this._shaderOverlay = null;
     this.clear();
   }
 }

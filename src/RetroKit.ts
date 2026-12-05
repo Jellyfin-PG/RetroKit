@@ -235,6 +235,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
           patchBytes = options.patch;
         }
 
+        const originalSize = romBytes.length;
         const patchResult = RomPatcher.applyPatch(
           romBytes,
           patchBytes,
@@ -245,24 +246,25 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
 
         this.emit('romPatched', {
           format: patchResult.format,
-          originalSize: romBytes.length,
+          originalSize,
           patchedSize: patchResult.patchedRom.length,
         });
       }
 
-      // Compute game hash and fetch RetroAchievements definitions if logged in
-      // For large ROMs/ISOs (>150MB) fetched via URL, hash only the initial 64KB slice to avoid blocking the main thread
-      const hashTarget =
-        romBytes.length > 150 * 1024 * 1024
-          ? romBytes.subarray(0, 65536)
-          : romBytes;
-      const gameHash = this.achievements.computeGameHash(hashTarget);
-      this.achievements
-        .loadAchievements(gameHash, options?.fileName)
-        .catch((err) => {
-          console.warn('[RetroKit] RetroAchievements lookup failed:', err);
-        });
-    } else {
+      // Compute game hash and fetch RetroAchievements definitions only when logged in
+      if (this.achievements.isLoggedIn) {
+        const hashTarget =
+          romBytes.length > 150 * 1024 * 1024
+            ? romBytes.subarray(0, 65536)
+            : romBytes;
+        const gameHash = this.achievements.computeGameHash(hashTarget);
+        this.achievements
+          .loadAchievements(gameHash, options?.fileName)
+          .catch((err) => {
+            console.warn('[RetroKit] RetroAchievements lookup failed:', err);
+          });
+      }
+    } else if (this.achievements.isLoggedIn) {
       // For large disc images, hash the initial sector slice for identifier lookup
       try {
         const headerSlice = await (rom as Blob).slice(0, 65536).arrayBuffer();

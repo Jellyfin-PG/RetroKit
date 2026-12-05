@@ -46,7 +46,7 @@ export class SramManager implements ISramManager {
       await adapter.restart();
     }
     this._isDirty = false;
-    this._lastData = data;
+    this._lastData = this._cloneSramSnapshot(data);
     return ok;
   }
 
@@ -82,25 +82,32 @@ export class SramManager implements ISramManager {
   }
 
   private _startDirtyWatchdog(): void {
+    let polling = false;
     // Periodically checks if the core's in-memory SRAM has changed (dirty detection)
     const timer = setInterval(async () => {
+      if (polling) return;
       const adapter = this._getAdapter();
       if (!adapter || !adapter.capabilities.sram) return;
 
-      const current = await adapter.rawGetSram();
-      if (current && this._hasChanged(this._lastData, current)) {
-        this._isDirty = true;
-        this._lastData = current;
-        for (const listener of this._modifiedListeners) {
-          try {
-            listener(current);
-          } catch (err) {
-            console.error(
-              '[SramManager] Error in onSramModified listener:',
-              err,
-            );
+      polling = true;
+      try {
+        const current = await adapter.rawGetSram();
+        if (current && this._hasChanged(this._lastData, current)) {
+          this._isDirty = true;
+          this._lastData = this._cloneSramSnapshot(current);
+          for (const listener of this._modifiedListeners) {
+            try {
+              listener(current);
+            } catch (err) {
+              console.error(
+                '[SramManager] Error in onSramModified listener:',
+                err,
+              );
+            }
           }
         }
+      } finally {
+        polling = false;
       }
     }, 2500);
 
@@ -111,6 +118,41 @@ export class SramManager implements ISramManager {
     this._pollTimer = timer as any;
   }
 
+  private _cloneSramSnapshot(
+    data: Uint8Array | Record<string, Uint8Array>,
+  ): Uint8Array | Record<string, Uint8Array> {
+    if (data instanceof Uint8Array) {
+      return data.slice();
+    }
+    const copy: Record<string, Uint8Array> = {};
+    for (const [key, value] of Object.entries(data)) {
+      copy[key] = value.slice();
+    }
+    return copy;
+  }
+
+  private _bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a === b) return true;
+    if (a.byteLength !== b.byteLength) return false;
+    const len = a.byteLength;
+    const alignedLen = len - (len % 4);
+    if (a.byteOffset % 4 === 0 && b.byteOffset % 4 === 0 && alignedLen > 0) {
+      const a32 = new Uint32Array(a.buffer, a.byteOffset, alignedLen >>> 2);
+      const b32 = new Uint32Array(b.buffer, b.byteOffset, alignedLen >>> 2);
+      for (let i = 0; i < a32.length; i++) {
+        if (a32[i] !== b32[i]) return false;
+      }
+      for (let i = alignedLen; i < len; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+    for (let i = 0; i < len; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
   private _hasChanged(
     a: Uint8Array | Record<string, Uint8Array> | null,
     b: Uint8Array | Record<string, Uint8Array> | null,
@@ -119,9 +161,16 @@ export class SramManager implements ISramManager {
     if (!a || !b) return true;
 
     if (a instanceof Uint8Array && b instanceof Uint8Array) {
-      if (a.byteLength !== b.byteLength) return true;
-      for (let i = 0; i < a.byteLength; i++) {
-        if (a[i] !== b[i]) return true;
+      return !this._bytesEqual(a, b);
+    }
+
+    if (!(a instanceof Uint8Array) && !(b instanceof Uint8Array)) {
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) return true;
+      for (const key of keysA) {
+        const valB = b[key];
+        if (!valB || !this._bytesEqual(a[key], valB)) return true;
       }
       return false;
     }

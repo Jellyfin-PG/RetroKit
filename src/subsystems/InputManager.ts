@@ -76,8 +76,11 @@ export class InputManager implements IInputManager {
       window.addEventListener('keydown', this._onKeyDownRef, true);
       window.addEventListener('keyup', this._onKeyUpRef, true);
       window.addEventListener('gamepadconnected', this._onGamepadConnectedRef);
+      window.addEventListener(
+        'gamepaddisconnected',
+        this._onGamepadConnectedRef,
+      );
       this.autoAssignGamepads();
-      this._startGamepadLoop();
     }
   }
 
@@ -122,11 +125,18 @@ export class InputManager implements IInputManager {
       (g): g is Gamepad => g !== null,
     );
 
-    gamepads.forEach((gp, idx) => {
-      if (idx < this._players.length) {
-        this._players[idx].assignGamepad(gp.index);
-      }
-    });
+    for (let i = 0; i < this._players.length; i++) {
+      this._players[i].assignGamepad(
+        i < gamepads.length ? gamepads[i].index : null,
+      );
+    }
+
+    if (gamepads.length > 0) {
+      this._startGamepadLoop();
+    } else if (this._pollRaf !== null) {
+      cancelAnimationFrame(this._pollRaf);
+      this._pollRaf = null;
+    }
   }
 
   public setHotkeyBinding(
@@ -166,11 +176,18 @@ export class InputManager implements IInputManager {
       cancelAnimationFrame(this._pollRaf);
       this._pollRaf = null;
     }
+    for (const player of this._players) {
+      player.destroy();
+    }
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDownRef, true);
       window.removeEventListener('keyup', this._onKeyUpRef, true);
       window.removeEventListener(
         'gamepadconnected',
+        this._onGamepadConnectedRef,
+      );
+      window.removeEventListener(
+        'gamepaddisconnected',
         this._onGamepadConnectedRef,
       );
     }
@@ -271,11 +288,14 @@ export class InputManager implements IInputManager {
   }
 
   private _startGamepadLoop(): void {
+    if (this._pollRaf !== null) return;
     const poll = () => {
+      let hasAssigned = false;
       if (typeof navigator !== 'undefined' && navigator.getGamepads) {
         const gamepads = navigator.getGamepads();
         for (const player of this._players) {
           if (player.assignedGamepadIndex !== null) {
+            hasAssigned = true;
             const gp = gamepads[player.assignedGamepadIndex];
             if (gp && gp.connected) {
               player.handleGamepadState(gp);
@@ -283,7 +303,11 @@ export class InputManager implements IInputManager {
           }
         }
       }
-      this._pollRaf = requestAnimationFrame(poll);
+      if (hasAssigned) {
+        this._pollRaf = requestAnimationFrame(poll);
+      } else {
+        this._pollRaf = null;
+      }
     };
     this._pollRaf = requestAnimationFrame(poll);
   }
