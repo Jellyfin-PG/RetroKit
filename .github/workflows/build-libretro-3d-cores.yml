@@ -1,0 +1,129 @@
+name: Build Libretro 3D WASM Cores
+
+on:
+  workflow_dispatch:
+    inputs:
+      core:
+        description: 'Optional single 3D core to build (leave empty for all)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Upload compiled *_libretro.js/.wasm to cores-latest release'
+        type: boolean
+        default: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Build 3D core matrix
+        id: set-matrix
+        env:
+          INPUT_CORE: ${{ inputs.core }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+
+          cores = [
+            {"name": "mupen64plus_next", "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "parallel_n64", "repo": "https://github.com/EmulatorJS/parallel-n64.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "desmume", "repo": "https://github.com/EmulatorJS/desmume.git", "build_dir": "desmume/src/frontend/libretro", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
+            {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
+            {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+          ]
+
+          target = os.environ.get("INPUT_CORE", "").strip()
+          if target:
+            cores = [c for c in cores if c["name"] == target]
+            if not cores:
+              raise SystemExit(f"Unknown core: {target}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write("matrix=" + json.dumps({"include": cores}) + "\n")
+          EOF
+
+  build-core:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout RetroKit (for RetroArch patch)
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 'latest'
+
+      - name: Clone RetroArch and apply RetroKit patch
+        run: |
+          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          cd retroarch
+          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+
+      - name: Clone and compile 3D core (${{ matrix.name }})
+        run: |
+          git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
+          cd "core-src/${{ matrix.build_dir }}"
+          emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} -j"$(nproc)"
+          BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
+          if [ -z "$BC_FILE" ]; then
+            echo "No *_libretro_emscripten.bc produced!"
+            exit 1
+          fi
+          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+
+      - name: Link ${{ matrix.name }}_libretro.js and .wasm
+        run: |
+          cd retroarch
+          emmake make -f Makefile.emscripten \
+            LD=em++ \
+            LIBRETRO="${{ matrix.name }}" \
+            TARGET="${{ matrix.name }}_libretro.js" \
+            ${{ matrix.ra_args }} \
+            -j"$(nproc)"
+          mkdir -p "${{ github.workspace }}/dist-cores"
+          cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
+          if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
+            cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
+          fi
+
+      - name: Upload 3D core artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libretro-3d-core-${{ matrix.name }}
+          path: dist-cores/*
+
+  publish:
+    needs: build-core
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all 3D core artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: libretro-3d-core-*
+          merge-multiple: true
+          path: release-cores
+
+      - name: Upload to cores-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view cores-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload cores-latest release-cores/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create cores-latest release-cores/* \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "JellyEmu Libretro WASM Cores (Memory Exports Enabled)" \
+              --notes "Custom libretro/RetroArch Emscripten builds with _retro_get_memory_data, _retro_get_memory_size, cwrap, HEAPU8, and full RetroKit compatibility exports."
+          fi
