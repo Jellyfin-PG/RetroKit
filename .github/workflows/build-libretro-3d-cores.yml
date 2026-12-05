@@ -33,6 +33,7 @@ jobs:
             {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
             {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "ppsspp", "repo": "https://github.com/EmulatorJS/ppsspp.git", "build_dir": "libretro/emscripten", "makefile": "", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
@@ -56,6 +57,10 @@ jobs:
       - name: Checkout RetroKit (for RetroArch patch)
         uses: actions/checkout@v4
 
+      - name: Install PPSSPP build dependencies
+        if: ${{ matrix.name == 'ppsspp' }}
+        run: sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config
+
       - name: Setup Emscripten SDK
         uses: mymindstorm/setup-emsdk@v14
         with:
@@ -70,25 +75,46 @@ jobs:
       - name: Clone and compile 3D core (${{ matrix.name }})
         run: |
           git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
-          cd "core-src/${{ matrix.build_dir }}"
-          emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} -j"$(nproc)"
-          BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
-          if [ -z "$BC_FILE" ]; then
-            echo "No *_libretro_emscripten.bc produced!"
-            exit 1
+          mkdir -p "${{ github.workspace }}/dist-cores"
+          if [ "${{ matrix.name }}" = "ppsspp" ]; then
+            cd core-src/libretro/emscripten
+            bash build_emscripten.sh
+            cd "${{ github.workspace }}/core-src"
+            BC_FILE=$(ls -1 libretro/emscripten/build/*.bc | head -n 1)
+            if [ -z "$BC_FILE" ]; then
+              echo "No ppsspp .bc produced!"
+              exit 1
+            fi
+            cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+            mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
+            cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
+            (cd assets && zip -r "${{ github.workspace }}/dist-cores/ppsspp-assets.zip" .)
+          else
+            cd "core-src/${{ matrix.build_dir }}"
+            emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} -j"$(nproc)"
+            BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
+            if [ -z "$BC_FILE" ]; then
+              echo "No *_libretro_emscripten.bc produced!"
+              exit 1
+            fi
+            cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
           fi
-          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
 
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
         run: |
           cd retroarch
+          EXTRA_LIBS="-s USE_ZLIB=1"
+          if [ -d ffmpeg-libs ]; then
+            FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
+            EXTRA_LIBS="-s USE_ZLIB=1 ${FFMPEG_LIBS}"
+          fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
+            LIBS="${EXTRA_LIBS}" \
             -j"$(nproc)"
-          mkdir -p "${{ github.workspace }}/dist-cores"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
             cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
@@ -100,70 +126,8 @@ jobs:
           name: libretro-3d-core-${{ matrix.name }}
           path: dist-cores/*
 
-  build-ppsspp:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout RetroKit (for RetroArch patch)
-        uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config
-
-      - name: Setup Emscripten SDK
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: '3.1.74'
-
-      - name: Clone RetroArch and apply RetroKit patch
-        run: |
-          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
-          cd retroarch
-          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
-
-      - name: Clone and compile PPSSPP
-        run: |
-          git clone --depth 1 --recursive https://github.com/EmulatorJS/ppsspp.git core-src
-          cd core-src/libretro/emscripten
-          bash build_emscripten.sh
-          cd "${{ github.workspace }}/core-src"
-          BC_FILE=$(ls -1 libretro/emscripten/build/*.bc | head -n 1)
-          if [ -z "$BC_FILE" ]; then
-            echo "No ppsspp .bc produced!"
-            exit 1
-          fi
-          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
-          mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
-          cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
-          mkdir -p "${{ github.workspace }}/dist-ppsspp"
-          (cd assets && zip -r "${{ github.workspace }}/dist-ppsspp/ppsspp-assets.zip" .)
-
-      - name: Link ppsspp_libretro.js and .wasm
-        run: |
-          cd retroarch
-          FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
-          emmake make -f Makefile.emscripten \
-            LD=em++ \
-            LIBRETRO="ppsspp" \
-            TARGET="ppsspp_libretro.js" \
-            HAVE_THREADS=1 \
-            HAVE_OPENGLES3=1 \
-            INITIAL_HEAP=536870912 \
-            LIBS="-s USE_ZLIB=1 ${FFMPEG_LIBS}" \
-            -j"$(nproc)"
-          cp -f ppsspp_libretro.js ppsspp_libretro.wasm "${{ github.workspace }}/dist-ppsspp/"
-          if [ -f ppsspp_libretro.worker.js ]; then
-            cp -f ppsspp_libretro.worker.js "${{ github.workspace }}/dist-ppsspp/"
-          fi
-
-      - name: Upload PPSSPP artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: libretro-3d-core-ppsspp
-          path: dist-ppsspp/*
-
   publish:
-    needs: [build-core, build-ppsspp]
+    needs: build-core
     if: ${{ inputs.publish_release == true }}
     runs-on: ubuntu-latest
     permissions:
