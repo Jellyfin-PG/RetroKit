@@ -721,6 +721,14 @@ export class LibretroAdapter extends BaseCoreBridge {
     buttonId: number,
     pressed: boolean,
   ): void {
+    if (typeof this._module?._retrokit_set_joypad_button === 'function') {
+      this._module._retrokit_set_joypad_button(
+        player,
+        buttonId,
+        pressed ? 1 : 0,
+      );
+      return;
+    }
     if (
       this._module?.gamepad &&
       typeof this._module.gamepad.sendButton === 'function'
@@ -806,6 +814,22 @@ export class LibretroAdapter extends BaseCoreBridge {
     axisId: number,
     value: number,
   ): void {
+    if (typeof this._module?._retrokit_set_analog_axis === 'function') {
+      const deadzone = 0.05;
+      const clamped = Math.max(-1, Math.min(1, value));
+      const intVal =
+        Math.abs(clamped) > deadzone ? Math.round(clamped * 32767) : 0;
+      if (axisId === 0) {
+        this._module._retrokit_set_analog_axis(player, 0, 0, intVal); // L_STICK_X
+      } else if (axisId === 1) {
+        this._module._retrokit_set_analog_axis(player, 0, 1, intVal); // L_STICK_Y
+      } else if (axisId === 2) {
+        this._module._retrokit_set_analog_axis(player, 1, 0, intVal); // R_STICK_X
+      } else if (axisId === 3) {
+        this._module._retrokit_set_analog_axis(player, 1, 1, intVal); // R_STICK_Y
+      }
+      return;
+    }
     if (
       this._module?.gamepad &&
       typeof this._module.gamepad.sendAxis === 'function'

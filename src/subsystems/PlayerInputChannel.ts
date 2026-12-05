@@ -202,7 +202,10 @@ export class PlayerInputChannel {
     });
   }
 
+  private _defaultAnalogPassthrough = true;
+
   public clearBindings(): void {
+    this._defaultAnalogPassthrough = false;
     this._keyBindings.clear();
     this._keyAxisBindings.clear();
     this._activeKeyAxisDirections.clear();
@@ -217,6 +220,7 @@ export class PlayerInputChannel {
 
   public resetBindings(): void {
     this.clearBindings();
+    this._defaultAnalogPassthrough = true;
 
     // Default keyboard bindings for Player 1
     if (this.playerIndex === 0) {
@@ -354,25 +358,24 @@ export class PlayerInputChannel {
       }
     }
 
-    // Process gamepad axis-to-axis bindings (e.g. remapped stick directions)
+    // Process gamepad axis-to-axis bindings (e.g. remapped or explicit stick axes)
+    const axisBindTotals = new Map<StandardAxis, number>();
     for (const [key, bind] of this._gamepadAxisToAxisBindings.entries()) {
       const val = gamepad.axes[bind.gpAxisIndex] ?? 0;
-      const pressed = bind.gpDir === 1 ? val > 0.5 : val < -0.5;
+      const active = bind.gpDir === 1 ? val > 0.15 : val < -0.15;
       const prev = this._gamepadAxisToAxisStates.get(key) ?? false;
-      if (pressed !== prev) {
-        this._gamepadAxisToAxisStates.set(key, pressed);
-        const state = this._activeGamepadAxisButtonDirections.get(
+      if (active || prev) {
+        this._gamepadAxisToAxisStates.set(key, active);
+        const mag = active ? Math.min(1, Math.abs(val)) : 0;
+        const contrib = mag * bind.direction;
+        axisBindTotals.set(
           bind.axis,
-        ) ?? {
-          pos: false,
-          neg: false,
-        };
-        if (bind.direction === 1) state.pos = pressed;
-        else state.neg = pressed;
-        this._activeGamepadAxisButtonDirections.set(bind.axis, state);
-        const outVal = (state.pos ? 1 : 0) - (state.neg ? 1 : 0);
-        this.sendAxis(bind.axis, outVal);
+          (axisBindTotals.get(bind.axis) ?? 0) + contrib,
+        );
       }
+    }
+    for (const [axis, total] of axisBindTotals.entries()) {
+      this.sendAxis(axis, Math.max(-1, Math.min(1, total)));
     }
 
     const isAxisDrivenByKeysOrButtons = (axis: StandardAxis): boolean => {
@@ -380,6 +383,10 @@ export class PlayerInputChannel {
       const b = this._activeGamepadAxisButtonDirections.get(axis);
       return Boolean(k?.pos || k?.neg || b?.pos || b?.neg);
     };
+
+    if (!this._defaultAnalogPassthrough) {
+      return;
+    }
 
     // Process analog axes with 15% deadzone
     if (gamepad.axes.length >= 2) {
