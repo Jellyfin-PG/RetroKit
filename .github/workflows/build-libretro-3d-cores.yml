@@ -27,12 +27,12 @@ jobs:
           import json, os
 
           cores = [
-            {"name": "mupen64plus_next", "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "parallel_n64", "repo": "https://github.com/EmulatorJS/parallel-n64.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "desmume", "repo": "https://github.com/EmulatorJS/desmume.git", "build_dir": "desmume/src/frontend/libretro", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
-            {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
-            {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "mupen64plus_next", "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "parallel_n64", "repo": "https://github.com/EmulatorJS/parallel-n64.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "desmume", "repo": "https://github.com/EmulatorJS/desmume.git", "build_dir": "desmume/src/frontend/libretro", "makefile": "Makefile.libretro", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
+            {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
+            {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
+            {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
