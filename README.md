@@ -13,7 +13,7 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 
 - Headless Architecture: Complete separation of emulation backend from user interface. Bind to any HTML5 Canvas and inject virtual input programmatically or listen to physical controllers.
 - Multi-Engine Core Adapters:
-  - Libretro: Direct Emscripten WebAssembly libretro core bridge.
+  - Libretro: Direct Emscripten WebAssembly libretro core bridge with direct C input hooks, controller port device selection (including PlayStation DualShock), and memory exports for RetroAchievements and SRAM.
   - EmulatorJS: Bundled 7z core decompression with multi-threading, WebGL2 context configuration, and runtime hooks.
   - Play! (Purei): PlayStation 2 WebAssembly architecture with disc swapping and dual analog sticks.
   - PICO-8: Native Lexaloffle web runtime integration with support for both `.p8.png` cartridges and `.p8` text carts.
@@ -118,7 +118,7 @@ await emu.load(romBuffer, {
 
 RetroKit is completely headless and provides two input channels that work simultaneously:
 
-### 1. Programmatic Input Injection (Virtual / On-Screen Controls)
+### Programmatic Input Injection (Virtual / On-Screen Controls)
 
 Ideal for mobile touch controls, custom d-pads, netplay relays, or automated test harnesses:
 
@@ -137,16 +137,15 @@ emu.input.player(0).sendAxis('L_STICK_X', 0.8);
 emu.input.player(0).setTurbo('ACTION_RIGHT', true, 60); // 60ms interval
 ```
 
-### 2. Physical Hardware Listeners
+### Physical Hardware Listeners
 
-RetroKit monitors connected physical gamepads via the Gamepad API and maps standard keyboard keys to RetroPad buttons. You can remap buttons per player:
+RetroKit monitors connected physical gamepads via the Gamepad API and maps standard keyboard keys to RetroPad buttons. Call `clearBindings()` to disable default bindings and raw analog passthrough so only explicitly mapped inputs are forwarded:
 
 ```typescript
-// Remap physical keyboard key for Player 1
-emu.input.player(0).setKeyBinding('KeyZ', 'ACTION_DOWN');
-
-// Remap physical gamepad button index
-emu.input.player(0).setGamepadBinding(0, 'ACTION_DOWN');
+// Clear defaults and remap physical keyboard/gamepad inputs for Player 1
+emu.input.player(0).clearBindings();
+emu.input.player(0).setKeyBinding('ACTION_DOWN', 'KeyZ');
+emu.input.player(0).setGamepadBinding('ACTION_DOWN', 0);
 ```
 
 ## Save States and Battery SRAM
@@ -205,6 +204,14 @@ await emu.load(romBuffer, {
   coresDirectory: '/my-custom-cores',
 });
 ```
+
+## Custom Libretro WASM Cores
+
+RetroKit includes a RetroArch Emscripten patch (`patches/retroarch-emscripten.patch`) and a GitHub Actions workflow (`build-libretro-cores.yml`) that compiles Libretro WASM cores with:
+
+- Direct multi-player C input state injection (`_retrokit_set_joypad_button`, `_retrokit_set_analog_axis`, `_retrokit_set_input_active`, `_retro_set_controller_port_device`)
+- Live memory and SRAM exports (`_retro_get_memory_data`, `_retro_get_memory_size`, `_cmd_savefiles`, `cwrap`, `HEAPU8`)
+- Save state serialization exports (`_retro_serialize`, `_retro_unserialize`, `_retro_serialize_size`)
 
 ## Complete API Documentation
 
