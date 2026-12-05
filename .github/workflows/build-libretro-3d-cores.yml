@@ -77,6 +77,7 @@ jobs:
           git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
           mkdir -p "${{ github.workspace }}/dist-cores"
           if [ "${{ matrix.name }}" = "ppsspp" ]; then
+            sed -i 's|device = new CHDFileBlockDevice(fileLoader);|device = nullptr;|g' core-src/Core/FileSystems/BlockDevices.cpp
             cd core-src/libretro/emscripten
             bash build_emscripten.sh
             cd "${{ github.workspace }}/core-src"
