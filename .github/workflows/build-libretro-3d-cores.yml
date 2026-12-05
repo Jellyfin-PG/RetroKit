@@ -114,6 +114,7 @@ jobs:
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
             PTHREAD_POOL_SIZE=16 \
+            ASYNC=1 \
             -j"$(nproc)"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
