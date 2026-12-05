@@ -103,17 +103,15 @@ jobs:
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
         run: |
           cd retroarch
-          EXTRA_LIBS="-s USE_ZLIB=1"
           if [ -d ffmpeg-libs ]; then
             FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
-            EXTRA_LIBS="-s USE_ZLIB=1 ${FFMPEG_LIBS}"
+            echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
           fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
-            LIBS="${EXTRA_LIBS}" \
             -j"$(nproc)"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
