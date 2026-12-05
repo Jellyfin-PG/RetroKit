@@ -132,7 +132,7 @@ export class LibretroAdapter extends BaseCoreBridge {
           ];
           this._module.callMain(args);
           if (
-            this.id === 'pcsx_rearmed' &&
+            (this.id === 'pcsx_rearmed' || this.id === 'mednafen_psx_hw') &&
             typeof this._module._retro_set_controller_port_device === 'function'
           ) {
             const setDualShock = () => {
@@ -1180,7 +1180,7 @@ export class LibretroAdapter extends BaseCoreBridge {
               'content_directory = "/home/web_user/retroarch/userdata/content"',
               'rgui_browser_directory = "/home/web_user/retroarch/userdata/content"',
               ...buildRetroArchInputConfigLines(),
-              ...(this.id === 'pcsx_rearmed'
+              ...(this.id === 'pcsx_rearmed' || this.id === 'mednafen_psx_hw'
                 ? [
                     'input_libretro_device_p1 = "517"',
                     'input_libretro_device_p2 = "517"',
