@@ -119,9 +119,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete cores-latest --repo "${{ github.repository }}" --yes || true
-          gh release create cores-latest release-cores/* \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
-            --title "JellyEmu Libretro WASM Cores (Memory Exports Enabled)" \
-            --notes "Custom libretro/RetroArch Emscripten builds with _retro_get_memory_data, _retro_get_memory_size, cwrap, HEAPU8, and full RetroKit compatibility exports."
+          if gh release view cores-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload cores-latest release-cores/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create cores-latest release-cores/* \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "JellyEmu Libretro WASM Cores (Memory Exports Enabled)" \
+              --notes "Custom libretro/RetroArch Emscripten builds with _retro_get_memory_data, _retro_get_memory_size, cwrap, HEAPU8, and full RetroKit compatibility exports."
+          fi
