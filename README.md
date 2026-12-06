@@ -13,12 +13,13 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 
 - Headless Architecture: Complete separation of emulation backend from user interface. Bind to any HTML5 Canvas and inject virtual input programmatically or listen to physical controllers.
 - Multi-Engine Core Adapters:
-  - Libretro: Direct Emscripten WebAssembly libretro core bridge with direct C input hooks, controller port device selection (including PlayStation DualShock), and memory exports for RetroAchievements and SRAM.
+  - Libretro: Direct Emscripten WebAssembly libretro core bridge with direct C input hooks, controller port device selection (including PlayStation DualShock), memory exports for RetroAchievements and SRAM, and optional off-thread Web Worker execution via `OffscreenCanvas`.
   - EmulatorJS: Bundled 7z core decompression with multi-threading, WebGL2 context configuration, and runtime hooks.
   - Play! (Purei): PlayStation 2 WebAssembly architecture with disc swapping and dual analog sticks.
   - PICO-8: Native Lexaloffle web runtime integration with support for both `.p8.png` cartridges and `.p8` text carts.
   - LOVE (love.js): Full LOVE 11.5 WebAssembly runtime with filesystem normalization and synchronous Lua-to-JavaScript bridging.
   - Ruffle: Adobe Flash runtime integration with ActionScript 1/2/3 vector rendering.
+- Off-Thread Worker Runtime: Optional `useWorker` mode (`WorkerLibretroAdapter`) that transfers `<canvas>` control via `OffscreenCanvas`, executes Libretro WASM cores inside a dedicated Web Worker with DOM/Canvas/Event shims, streams PCM audio through an inline `AudioWorklet` ring buffer (with `ScriptProcessorNode` fallback and automatic `AudioContext` resume), mirrors guest RAM over `SharedArrayBuffer` for synchronous RetroAchievements inspection, and falls back automatically to the main thread when unsupported.
 - State and SRAM Persistence: Complete save state slot capturing and battery SRAM synchronization with export and import functionality.
 - Input Channel Virtualization: Standard RetroPad mapping supporting physical Gamepad API, physical keyboard listeners, and programmatic button or analog stick injection for on-screen touch overlays.
 - RetroAchievements: Full rcheevos protocol client with login, session token caching, unlock overlays, progress tracking, and hardcore mode enforcement.
@@ -112,6 +113,60 @@ await emu.load(romBuffer, {
   canvas: existingCanvas,
   preserveCanvas: true,
 });
+```
+
+## Off-Thread Worker Execution (OffscreenCanvas and AudioWorklet)
+
+For Libretro cores, RetroKit supports running the Emscripten WebAssembly core and WebGL/2D rendering inside a dedicated Web Worker (`WorkerLibretroAdapter`) so heavy emulation frames, shader compilation, or disc loads do not block the host application's UI thread.
+
+Enable worker mode with `useWorker: true` in `RetroKitConfig`:
+
+```typescript
+const emu = new RetroKit({
+  canvas,
+  assetBaseUrl: '/cores',
+  useWorker: true,
+});
+```
+
+When `useWorker` is enabled:
+
+- Canvas Transfer and Rendering: Calls `canvas.transferControlToOffscreen()` and binds Emscripten WebGL/2D contexts directly to the `OffscreenCanvas` inside an inlined module Web Worker (`libretro.worker.ts`), with DOM, `CSSStyleDeclaration`, `ResizeObserver`, `getComputedStyle`, and event shims (`workerDomShim.ts`) so standard `*_libretro.js` builds run unmodified.
+- Audio Streaming and Auto-Unlock: Intercepts `rwebaudio` (`AudioBufferSourceNode` / `ScriptProcessorNode`) calls in the Worker and streams stereo `Float32Array` PCM frames to the main thread via an inline `AudioWorklet` ring buffer (`AudioWorkletBridge`, with a `ScriptProcessorNode` fallback), routing through `AudioManager` volume and 5-band EQ nodes and automatically resuming `AudioContext` on the first user gesture.
+- Input, Resize, and Screenshots: Forwards programmatic button and analog stick inputs (`rawSendButton` / `rawSendAxis`), physical keyboard/mouse events, visibility changes, and `ResizeObserver` geometry updates from the main thread into the Worker, and captures screenshots off-thread via `OffscreenCanvas.convertToBlob`.
+- Save States, SRAM, and Core Controls: Proxies save states (`rawSaveState` / `rawLoadState`), battery SRAM (`rawGetSram` / `rawSetSram` / `rawFlushSram` / `onSramDirty`), BIOS uploads, core options, cheats, and multi-disc swaps over `postMessage` using transferable `Uint8Array` buffers.
+- RetroAchievements and Synchronous Memory Inspection: Forwards `retroAchievements` credentials into the Worker on init and, when `SharedArrayBuffer` is available (via COOP/COEP headers), mirrors guest system RAM so `rawReadMemory()` remains synchronous for `rcheevos`.
+- Automatic Main-Thread Fallback: Checks `WorkerLibretroAdapter.isSupported(canvas)` and transparently falls back to the main-thread `LibretroAdapter` on environments without `Worker` or `OffscreenCanvas` support (and for non-Libretro core families).
+
+All existing subsystem APIs work identically in worker mode with no caller-side changes:
+
+```typescript
+const emu = new RetroKit({
+  canvas,
+  assetBaseUrl: '/cores',
+  useWorker: true,
+  retroAchievements: {
+    username: 'player1',
+    token: 'ra_token',
+    hardcore: false,
+  },
+});
+
+await emu.load(romBuffer, { fileName: 'game.psx', system: 'psx' });
+await emu.play();
+
+// Virtual / programmatic input (proxied to the Worker)
+emu.input.player(0).sendButton('ACTION_DOWN', true);
+emu.input.player(0).sendAnalogStick('LEFT', 0.5, -0.25);
+
+// Save states and SRAM (transferred off-thread via ArrayBuffer)
+const state = await emu.state.saveState(0);
+await emu.state.loadState(0);
+await emu.sram.flushSram();
+const sram = await emu.sram.getSram();
+
+// Off-thread screenshot capture
+const screenshotBlob = await emu.video.takeScreenshot('image/png');
 ```
 
 ## Input System
