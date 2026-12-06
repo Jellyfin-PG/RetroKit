@@ -5,6 +5,7 @@ import { LoveAdapter } from './adapters/LoveAdapter';
 import { Pico8Adapter } from './adapters/Pico8Adapter';
 import { PlayAdapter } from './adapters/PlayAdapter';
 import { RuffleAdapter } from './adapters/RuffleAdapter';
+import { WorkerLibretroAdapter } from './adapters/WorkerLibretroAdapter';
 import { CoreRegistry } from './core/CoreRegistry';
 import type {
   CoreCapabilities,
@@ -674,6 +675,17 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
           meta.capabilities,
         );
       default:
+        if (
+          this._config.useWorker &&
+          WorkerLibretroAdapter.isSupported(this._config.canvas)
+        ) {
+          return new WorkerLibretroAdapter(
+            meta.id,
+            meta.name,
+            meta.system,
+            meta.capabilities,
+          );
+        }
         return new LibretroAdapter(
           meta.id,
           meta.name,

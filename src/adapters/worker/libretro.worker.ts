@@ -1,0 +1,224 @@
+import type { CoreCapabilities } from '../../core/types';
+import { LibretroAdapter } from '../LibretroAdapter';
+import {
+  type CanvasRect,
+  installWorkerShims,
+  type WorkerShimHandle,
+} from './workerDomShim';
+
+let adapter: LibretroAdapter | null = null;
+let shim: WorkerShimHandle | null = null;
+let offscreenCanvas: OffscreenCanvas | null = null;
+let memorySab: SharedArrayBuffer | null = null;
+let memoryView: Uint8Array | null = null;
+let memorySyncTimer: ReturnType<typeof setInterval> | null = null;
+let lastOptionsJson = '';
+let lastDiscCount = -1;
+let lastSramPath = '';
+
+function postToMain(msg: any, transfer: Transferable[] = []): void {
+  (
+    self as unknown as {
+      postMessage(message: any, transfer?: Transferable[]): void;
+    }
+  ).postMessage(msg, transfer);
+}
+
+function syncMetadata(): void {
+  if (!adapter) return;
+  const options = adapter.rawGetOptions();
+  const discCount = adapter.rawGetDiscCount();
+  const sramPath = adapter.getSramPath();
+  const memorySize = adapter.rawGetMemorySize();
+
+  if (
+    memorySize > 0 &&
+    !memorySab &&
+    typeof SharedArrayBuffer !== 'undefined'
+  ) {
+    try {
+      memorySab = new SharedArrayBuffer(memorySize);
+      memoryView = new Uint8Array(memorySab);
+    } catch (_) {
+      memorySab = null;
+      memoryView = null;
+    }
+  }
+
+  const optionsJson = JSON.stringify(options);
+  if (
+    optionsJson !== lastOptionsJson ||
+    discCount !== lastDiscCount ||
+    sramPath !== lastSramPath ||
+    memorySab
+  ) {
+    lastOptionsJson = optionsJson;
+    lastDiscCount = discCount;
+    lastSramPath = sramPath;
+    postToMain({
+      type: 'syncMeta',
+      options,
+      discCount,
+      sramPath,
+      memorySize,
+      memorySab,
+    });
+  }
+}
+
+function syncGuestMemory(): void {
+  if (!adapter || !memoryView || memoryView.byteLength === 0) return;
+  const bytes = adapter.rawReadMemory(0, memoryView.byteLength);
+  if (bytes && bytes.byteLength === memoryView.byteLength) {
+    memoryView.set(bytes);
+  }
+}
+
+function collectTransferables(val: any): Transferable[] {
+  if (!val) return [];
+  if (val instanceof Uint8Array && !(val.buffer instanceof SharedArrayBuffer)) {
+    return [val.buffer];
+  }
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    const out: Transferable[] = [];
+    for (const v of Object.values(val)) {
+      if (v instanceof Uint8Array && !(v.buffer instanceof SharedArrayBuffer)) {
+        out.push(v.buffer);
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+async function handleInit(payload: {
+  id: string;
+  name: string;
+  system: string;
+  capabilities: CoreCapabilities;
+  canvas: OffscreenCanvas;
+  assetBaseUrl: string;
+  sampleRate: number;
+  fetchHeaders?: Record<string, string>;
+  debug?: boolean;
+  retroAchievements?: any;
+  rect: CanvasRect;
+  dpr: number;
+}): Promise<void> {
+  offscreenCanvas = payload.canvas;
+  shim = installWorkerShims(
+    offscreenCanvas,
+    payload.sampleRate,
+    (left, right) => {
+      postToMain({ type: 'audio', left, right }, [left.buffer, right.buffer]);
+    },
+  );
+  shim.updateCanvasRect(payload.rect, payload.dpr);
+
+  adapter = new LibretroAdapter(
+    payload.id,
+    payload.name,
+    payload.system,
+    payload.capabilities,
+  );
+
+  await adapter.init({
+    canvas: offscreenCanvas as unknown as HTMLCanvasElement,
+    assetBaseUrl: payload.assetBaseUrl,
+    audioContext: new (globalThis as any).AudioContext(),
+    fetchHeaders: payload.fetchHeaders,
+    debug: payload.debug,
+    retroAchievements: payload.retroAchievements,
+    onFpsUpdate: (fps) => {
+      postToMain({ type: 'fps', fps });
+      syncMetadata();
+    },
+    onSramDirty: (data) => {
+      const transfer = collectTransferables(data);
+      postToMain({ type: 'sramDirty', data }, transfer);
+    },
+    onLog: (message, level) => {
+      postToMain({ type: 'log', message, level });
+    },
+  });
+}
+
+async function takeWorkerScreenshot(
+  format = 'image/png',
+  quality = 0.92,
+): Promise<Uint8Array | null> {
+  if (!offscreenCanvas) return null;
+  const blob = await offscreenCanvas.convertToBlob({ type: format, quality });
+  const buf = await blob.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+self.onmessage = async (event: MessageEvent) => {
+  const msg = event.data;
+  if (!msg || !msg.type) return;
+
+  if (msg.type === 'rpc') {
+    const { callId, method, args = [] } = msg;
+    try {
+      let result: any;
+      if (method === 'init') {
+        await handleInit(args[0]);
+        result = true;
+      } else if (method === 'rawTakeScreenshot') {
+        result = await takeWorkerScreenshot(args[0], args[1]);
+      } else if (!adapter) {
+        throw new Error('Libretro worker adapter not initialized');
+      } else {
+        result = await (adapter as any)[method](...args);
+        if (method === 'loadGame') {
+          syncMetadata();
+          if (memorySyncTimer) clearInterval(memorySyncTimer);
+          memorySyncTimer = setInterval(syncGuestMemory, 50);
+        } else if (method === 'destroy' || method === 'stop') {
+          if (memorySyncTimer) {
+            clearInterval(memorySyncTimer);
+            memorySyncTimer = null;
+          }
+          if (method === 'destroy') {
+            shim?.destroy();
+            shim = null;
+            adapter = null;
+          }
+        }
+      }
+      const transfer = collectTransferables(result);
+      postToMain({ type: 'rpcResult', callId, ok: true, result }, transfer);
+    } catch (err: any) {
+      postToMain({
+        type: 'rpcResult',
+        callId,
+        ok: false,
+        error: err?.message || String(err),
+      });
+    }
+    return;
+  }
+
+  if (msg.type === 'cmd' && adapter) {
+    const { method, args = [] } = msg;
+    try {
+      (adapter as any)[method](...args);
+      if (method === 'rawSetOption') syncMetadata();
+    } catch (_) {}
+    return;
+  }
+
+  if (msg.type === 'resize') {
+    shim?.updateCanvasRect(msg.rect, msg.dpr);
+    return;
+  }
+
+  if (msg.type === 'inputEvent') {
+    shim?.dispatchInputEvent(msg.target, msg.eventData);
+    return;
+  }
+
+  if (msg.type === 'visibility') {
+    shim?.setVisibility(Boolean(msg.hidden));
+  }
+};

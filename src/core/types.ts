@@ -99,6 +99,14 @@ export interface RetroKitConfig {
   /** Enable debug logging. */
   debug?: boolean;
 
+  /**
+   * Run supported Libretro cores inside a dedicated Web Worker using
+   * OffscreenCanvas and AudioWorklet so the main UI thread remains responsive
+   * even during heavy emulation frames. Automatically falls back to the main
+   * thread when Worker/OffscreenCanvas is unavailable.
+   */
+  useWorker?: boolean;
+
   /** RetroAchievements account credentials for native in-core and headless integration. */
   retroAchievements?: {
     username?: string;

@@ -9,6 +9,7 @@ export { LoveAdapter } from './adapters/LoveAdapter';
 export { Pico8Adapter } from './adapters/Pico8Adapter';
 export { PlayAdapter } from './adapters/PlayAdapter';
 export { RuffleAdapter } from './adapters/RuffleAdapter';
+export { WorkerLibretroAdapter } from './adapters/WorkerLibretroAdapter';
 export { CoreRegistry } from './core/CoreRegistry';
 // Core Types & Metadata
 export * from './core/types';

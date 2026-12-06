@@ -82,4 +82,14 @@ test('RetroKit supports existing canvas and setCanvas', async () => {
   await emu.destroy();
 });
 
+test('WorkerLibretroAdapter checks OffscreenCanvas support and RetroKit accepts useWorker', async () => {
+  const { WorkerLibretroAdapter } = await import('../dist/retrokit.js');
+  assert.equal(WorkerLibretroAdapter.isSupported(null), false);
+  assert.equal(WorkerLibretroAdapter.isSupported({}), false);
+
+  const emu = new RetroKit({ useWorker: true, preserveCanvas: true });
+  assert.ok(emu);
+  await emu.destroy();
+});
+
 
