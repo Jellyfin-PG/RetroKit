@@ -112,6 +112,9 @@ jobs:
           if [ "${{ matrix.name }}" = "ppsspp" ]; then
             POOL_SIZE=32
           fi
+          if [ "${{ matrix.name }}" = "mupen64plus_next" ] || [ "${{ matrix.name }}" = "parallel_n64" ]; then
+            echo "LIBS += -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=2147483648" >> Makefile.emscripten
+          fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
