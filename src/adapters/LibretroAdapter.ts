@@ -164,27 +164,34 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   public override pause(): void {
+    if (this.isPausedInternal) return;
     super.pause();
     if (this._module) {
-      if (typeof this._module.pauseMainLoop === 'function') {
-        this._module.pauseMainLoop();
-      } else if (typeof this._module.EmscriptenSendCommand === 'function') {
-        this._module.EmscriptenSendCommand('PAUSE_TOGGLE');
+      if (!this._sendCommand('OPTION set pause on')) {
+        if (typeof this._module.pauseMainLoop === 'function') {
+          try {
+            this._module.pauseMainLoop();
+          } catch (_) {}
+        }
       }
     }
   }
 
   public override resume(): void {
-    super.resume();
     if (!this._started) {
+      super.resume();
       this.start();
       return;
     }
+    if (!this.isPausedInternal) return;
+    super.resume();
     if (this._module) {
-      if (typeof this._module.resumeMainLoop === 'function') {
-        this._module.resumeMainLoop();
-      } else if (typeof this._module.EmscriptenSendCommand === 'function') {
-        this._module.EmscriptenSendCommand('PAUSE_TOGGLE');
+      if (!this._sendCommand('OPTION set pause off')) {
+        if (typeof this._module.resumeMainLoop === 'function') {
+          try {
+            this._module.resumeMainLoop();
+          } catch (_) {}
+        }
       }
     }
   }
@@ -192,22 +199,23 @@ export class LibretroAdapter extends BaseCoreBridge {
   public override async stop(): Promise<void> {
     await super.stop();
     if (this._module && typeof this._module.pauseMainLoop === 'function') {
-      this._module.pauseMainLoop();
+      try {
+        this._module.pauseMainLoop();
+      } catch (_) {}
     }
     await this.rawFlushSram();
   }
 
   public override async restart(): Promise<void> {
     if (!this._module) return;
-    if (typeof this._module._cmd_reset === 'function') {
-      this._module._cmd_reset();
-      this._module._cmd_reset();
-    } else if (typeof this._module.EmscriptenSendCommand === 'function') {
-      this._module.EmscriptenSendCommand('RESET');
-      this._module.EmscriptenSendCommand('RESET');
-    } else {
-      this._dispatchKeyboardFallback(0, 100, true);
-      setTimeout(() => this._dispatchKeyboardFallback(0, 100, false), 50);
+    if (!this._sendCommand('RESET')) {
+      if (typeof this._module._cmd_reset === 'function') {
+        this._module._cmd_reset();
+        this._module._cmd_reset();
+      } else {
+        this._dispatchKeyboardFallback(0, 100, true);
+        setTimeout(() => this._dispatchKeyboardFallback(0, 100, false), 50);
+      }
     }
     if (this.isPausedInternal) {
       this.resume();
@@ -251,7 +259,17 @@ export class LibretroAdapter extends BaseCoreBridge {
       return state ? new Uint8Array(state) : null;
     }
 
-    // Try direct Libretro C-binding serialization
+    // RetroArch Web: prefer queued SAVE_STATE via FS so Asyncify-enabled cores
+    // (e.g. mupen64plus_next, ppsspp) execute serialization inside the main loop.
+    const hasQueuedCommands =
+      typeof this._module.EmscriptenSendCommand === 'function' ||
+      typeof this._module.ccall === 'function';
+
+    if (this._module.FS && hasQueuedCommands) {
+      return this._saveStateViaFs(false);
+    }
+
+    // Fallback: direct Libretro C-binding serialization when FS/EmscriptenSendCommand is unavailable
     if (
       typeof this._module._retro_serialize === 'function' &&
       typeof this._module._retro_serialize_size === 'function'
@@ -273,52 +291,54 @@ export class LibretroAdapter extends BaseCoreBridge {
       }
     }
 
-    // RetroArch Web WASM: dispatch command and read the state snapshot from virtual FS
+    // Legacy FS + F2 hotkey fallback when neither EmscriptenSendCommand nor _retro_serialize is present
     if (this._module.FS) {
-      const statesDir = '/home/web_user/retroarch/userdata/states';
-      const contentDir = '/home/web_user/retroarch/userdata/content';
-      this._ensureDirectories(this._module.FS, statesDir);
-      this._ensureDirectories(this._module.FS, contentDir);
-
-      // Clean existing state files so we know the next read is fresh
-      const oldFiles = this._findStateFiles(this._module.FS);
-      for (const item of oldFiles) {
-        try {
-          this._module.FS.unlink(item.path);
-        } catch (_) {}
-      }
-
-      // Trigger save state using standard RetroArch command
-      if (
-        typeof this._module.EmscriptenSendCommand === 'function' ||
-        typeof this._module.ccall === 'function'
-      ) {
-        this._sendCommand('SAVE_STATE');
-      } else {
-        // Fallback to keyboard hotkey only if command interface is not exposed
-        this._dispatchKeyboardFallback(0, 101, true); // F2
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        this._dispatchKeyboardFallback(0, 101, false);
-      }
-
-      // Poll until RetroArch writes the new state file (up to 2000ms)
-      for (let attempt = 0; attempt < 40; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        const found = this._findStateFiles(this._module.FS);
-        if (found.length > 0) {
-          this.context?.onLog?.(
-            `[LibretroAdapter] Captured state snapshot: ${found[0].path} (${found[0].data.byteLength} bytes)`,
-            'info',
-          );
-          return found[0].data;
-        }
-      }
-      this.context?.onLog?.(
-        `[LibretroAdapter] Save state polling timed out. No state file in FS.`,
-        'warn',
-      );
+      return this._saveStateViaFs(true);
     }
 
+    return null;
+  }
+
+  private async _saveStateViaFs(
+    useHotkey: boolean,
+  ): Promise<Uint8Array | null> {
+    if (!this._module?.FS) return null;
+    const statesDir = '/home/web_user/retroarch/userdata/states';
+    const contentDir = '/home/web_user/retroarch/userdata/content';
+    this._ensureDirectories(this._module.FS, statesDir);
+    this._ensureDirectories(this._module.FS, contentDir);
+
+    const oldFiles = this._findStateFiles(this._module.FS);
+    for (const item of oldFiles) {
+      try {
+        this._module.FS.unlink(item.path);
+      } catch (_) {}
+    }
+
+    if (useHotkey) {
+      this._dispatchKeyboardFallback(0, 101, true); // F2
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      this._dispatchKeyboardFallback(0, 101, false);
+    } else {
+      this._sendCommand('SAVE_STATE');
+    }
+
+    // Poll until RetroArch writes the new state file (up to 2000ms)
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const found = this._findStateFiles(this._module.FS);
+      if (found.length > 0) {
+        this.context?.onLog?.(
+          `[LibretroAdapter] Captured state snapshot: ${found[0].path} (${found[0].data.byteLength} bytes)`,
+          'info',
+        );
+        return found[0].data;
+      }
+    }
+    this.context?.onLog?.(
+      `[LibretroAdapter] Save state polling timed out. No state file in FS.`,
+      'warn',
+    );
     return null;
   }
 
@@ -337,16 +357,8 @@ export class LibretroAdapter extends BaseCoreBridge {
       return true;
     }
 
-    // Direct Libretro C-binding deserialization (fall through to FS + LOAD_STATE for RetroArch .state files)
-    if (typeof this._module._retro_unserialize === 'function') {
-      const ptr = this._module._malloc(data.byteLength);
-      this._module.HEAPU8.set(data, ptr);
-      const success = this._module._retro_unserialize(ptr, data.byteLength);
-      this._module._free(ptr);
-      if (success) return true;
-    }
-
-    // RetroArch Web: write state snapshot to virtual FS then dispatch LOAD_STATE
+    // RetroArch Web: prefer FS + queued LOAD_STATE command so Asyncify-enabled cores
+    // execute deserialization inside RetroArch's main loop.
     if (this._module.FS) {
       const statesDir = '/home/web_user/retroarch/userdata/states';
       const contentDir = '/home/web_user/retroarch/userdata/content';
@@ -406,6 +418,10 @@ export class LibretroAdapter extends BaseCoreBridge {
           this._dispatchKeyboardFallback(0, 102, false);
         }
 
+        // Allow RetroArch 1-2 frames to process LOAD_STATE (and its run_frames_and_pause)
+        // before returning so modal-close resume() runs after RetroArch settles.
+        await new Promise((r) => setTimeout(r, 80));
+
         this.context?.onLog?.(
           `[LibretroAdapter] Injected state data into FS and triggered LOAD_STATE`,
           'info',
@@ -414,6 +430,15 @@ export class LibretroAdapter extends BaseCoreBridge {
       } catch (err) {
         console.warn('[LibretroAdapter] Error injecting state into FS:', err);
       }
+    }
+
+    // Fallback: direct Libretro C-binding deserialization when FS is unavailable
+    if (typeof this._module._retro_unserialize === 'function') {
+      const ptr = this._module._malloc(data.byteLength);
+      this._module.HEAPU8.set(data, ptr);
+      const success = this._module._retro_unserialize(ptr, data.byteLength);
+      this._module._free(ptr);
+      if (success) return true;
     }
 
     return false;
