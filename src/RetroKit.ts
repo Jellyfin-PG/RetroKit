@@ -297,17 +297,18 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
       this._config.assetBaseUrl ||
       '/cores';
 
-    // Initialize adapter with environment context
-    await this._adapter.init({
-      canvas: this._config.canvas,
+    const buildAdapterContext = () => ({
+      canvas: this._config.canvas as HTMLCanvasElement,
       assetBaseUrl: effectiveAssetBaseUrl,
       assetPaths: this._config.assetPaths,
       audioContext: this._audioCtx,
       fetchHeaders: this._config.fetchHeaders,
       debug: this._config.debug,
-      onFpsUpdate: (fps) => this.emit('fps', { fps }),
-      onSramDirty: (data) => this.emit('sramModified', { data }),
-      onLog: (message, level = 'info') => this.emit('log', { message, level }),
+      onFpsUpdate: (fps: number) => this.emit('fps', { fps }),
+      onSramDirty: (data: Uint8Array | Record<string, Uint8Array>) =>
+        this.emit('sramModified', { data }),
+      onLog: (message: string, level: 'info' | 'warn' | 'error' = 'info') =>
+        this.emit('log', { message, level }),
       retroAchievements:
         this.achievements.isLoggedIn && this.achievements.user
           ? {
@@ -318,11 +319,36 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
           : undefined,
     });
 
-    // Inject all registered BIOS files into the adapter
-    await this.bios.injectIntoAdapter(this._adapter);
-
-    // Load ROM into the core
-    await this._adapter.loadGame(processedRom, options);
+    // Initialize adapter with environment context, inject BIOS, and load ROM.
+    // If WorkerLibretroAdapter fails (e.g., OffscreenCanvas/AudioWorklet/worker import issues),
+    // transparently fall back to main-thread LibretroAdapter with a fresh canvas.
+    try {
+      await this._adapter.init(buildAdapterContext());
+      await this.bios.injectIntoAdapter(this._adapter);
+      await this._adapter.loadGame(processedRom, options);
+    } catch (err) {
+      if (this._adapter instanceof WorkerLibretroAdapter) {
+        console.warn(
+          '[RetroKit] WorkerLibretroAdapter failed; falling back to main-thread LibretroAdapter:',
+          err,
+        );
+        try {
+          await this._adapter.destroy();
+        } catch (_) {}
+        this._resetCanvas();
+        this._adapter = new LibretroAdapter(
+          coreMeta.id,
+          coreMeta.name,
+          coreMeta.system,
+          coreMeta.capabilities,
+        );
+        await this._adapter.init(buildAdapterContext());
+        await this.bios.injectIntoAdapter(this._adapter);
+        await this._adapter.loadGame(processedRom, options);
+      } else {
+        throw err;
+      }
+    }
 
     this._isRunning = true;
     this._isPaused = false;

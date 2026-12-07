@@ -49,6 +49,13 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
   }
 
   public static isSupported(canvas?: HTMLCanvasElement | null): boolean {
+    if (
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+    ) {
+      return false;
+    }
     return (
       typeof Worker !== 'undefined' &&
       typeof OffscreenCanvas !== 'undefined' &&
@@ -73,6 +80,13 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
     worker.onmessage = (event: MessageEvent) => this._handleMessage(event);
     worker.onerror = (event) => {
       console.error('[WorkerLibretroAdapter] Worker error:', event);
+      const err = new Error(
+        `[WorkerLibretroAdapter] Worker error: ${event.message || 'script load failed'}`,
+      );
+      for (const [, p] of this._pending) {
+        p.reject(err);
+      }
+      this._pending.clear();
     };
 
     const offscreen = context.canvas.transferControlToOffscreen();
