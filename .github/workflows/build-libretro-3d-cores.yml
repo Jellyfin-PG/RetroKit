@@ -72,10 +72,10 @@ jobs:
           cd retroarch
           git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
 
-      - name: Clone and compile 3D core (${{ matrix.name }})
+            - name: Clone and compile 3D core (${{ matrix.name }})
+        env:
+          EMCC_CFLAGS: "-O3 -msimd128 -mtail-call"
         run: |
-          export CFLAGS="-O3 -msimd128 -mtail-call"
-          export CXXFLAGS="-O3 -msimd128 -mtail-call"
           git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
           mkdir -p "${{ github.workspace }}/dist-cores"
           if [ "${{ matrix.name }}" = "ppsspp" ]; then
@@ -97,8 +97,6 @@ jobs:
             emmake make -f "${{ matrix.makefile }}" \
               platform=emscripten \
               ${{ matrix.extra_args }} \
-              CFLAGS="-O3 -msimd128 -mtail-call" \
-              CXXFLAGS="-O3 -msimd128 -mtail-call" \
               -j"$(nproc)"
             BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
             if [ -z "$BC_FILE" ]; then
@@ -106,6 +104,33 @@ jobs:
               exit 1
             fi
             cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+          fi
+
+      - name: Link ${{ matrix.name }}_libretro.js and .wasm
+        env:
+          EMCC_CFLAGS: "-O3 -msimd128 -mtail-call"
+        run: |
+          cd retroarch
+          if [ -d ffmpeg-libs ]; then
+            FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
+            echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
+          fi
+          echo "LDFLAGS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
+          POOL_SIZE=4
+          if [ "${{ matrix.name }}" = "ppsspp" ] || [ "${{ matrix.name }}" = "parallel_n64" ]; then
+            POOL_SIZE=6
+          fi
+          emmake make -f Makefile.emscripten \
+            LD=em++ \
+            LIBRETRO="${{ matrix.name }}" \
+            TARGET="${{ matrix.name }}_libretro.js" \
+            ${{ matrix.ra_args }} \
+            PTHREAD_POOL_SIZE="${POOL_SIZE}" \
+            ASYNC=1 \
+            -j"$(nproc)"
+          cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
+          if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
+            cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
           fi
 
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
