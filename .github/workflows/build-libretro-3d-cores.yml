@@ -72,7 +72,7 @@ jobs:
           cd retroarch
           git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
 
-            - name: Clone and compile 3D core (${{ matrix.name }})
+      - name: Clone and compile 3D core (${{ matrix.name }})
         env:
           EMCC_CFLAGS: "-O3 -msimd128 -mtail-call"
         run: |
@@ -125,33 +125,6 @@ jobs:
             LIBRETRO="${{ matrix.name }}" \
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
-            PTHREAD_POOL_SIZE="${POOL_SIZE}" \
-            ASYNC=1 \
-            -j"$(nproc)"
-          cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
-          if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
-            cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
-          fi
-
-      - name: Link ${{ matrix.name }}_libretro.js and .wasm
-        run: |
-          cd retroarch
-          if [ -d ffmpeg-libs ]; then
-            FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
-            echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
-          fi
-          POOL_SIZE=4
-          if [ "${{ matrix.name }}" = "ppsspp" ] || [ "${{ matrix.name }}" = "parallel_n64" ]; then
-            POOL_SIZE=6
-          fi
-          emmake make -f Makefile.emscripten \
-            LD=em++ \
-            LIBRETRO="${{ matrix.name }}" \
-            TARGET="${{ matrix.name }}_libretro.js" \
-            ${{ matrix.ra_args }} \
-            CFLAGS="-O3 -msimd128 -mtail-call" \
-            CXXFLAGS="-O3 -msimd128 -mtail-call" \
-            LDFLAGS="-s PTHREAD_POOL_SIZE_STRICT=0" \
             PTHREAD_POOL_SIZE="${POOL_SIZE}" \
             ASYNC=1 \
             -j"$(nproc)"
