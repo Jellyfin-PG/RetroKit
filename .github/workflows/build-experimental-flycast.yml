@@ -86,7 +86,7 @@ jobs:
           DEPS="${{ github.workspace }}/flycast-deps"
           RA_EXPORTED_FUNCS=$(python3 -c 'import re; txt=open("Makefile.emscripten").read().replace("\\\n",""); m=re.search(r"^EXPORTED_FUNCTIONS\s*=\s*(.+)$",txt,re.M); print(",".join(f"\"{x.strip()}\"" for x in m.group(1).split(",") if x.strip()))')
           RA_EXPORTS=$(python3 -c 'import re; txt=open("Makefile.emscripten").read().replace("\\\n",""); m=re.search(r"^EXPORTS\s*:=\s*(.+)$",txt,re.M); print(",".join(f"\"{x.strip()}\"" for x in m.group(1).split(",") if x.strip()))')
-          python3 -c 'p="$DEPS/gl_override.js"; s=open(p,"r",encoding="utf-8").read(); s=s.replace("} else if (name === 0x8B8C) {\n      str = '\''OpenGL ES GLSL ES 3.00'\'';","} else if (name === 0x8B8C) {\n      str = '\''OpenGL ES GLSL ES 3.00'\'';\n    } else if (name === 0x1F03) {\n      var ctx = (typeof GL.currentContext === '\''object'\'' && GL.currentContext) ? GL.currentContext.GLctx : null;\n      str = ctx ? (ctx.getSupportedExtensions() || []).join('\'' '\'') : '\'''\'';",1); open(p,"w",encoding="utf-8").write(s)'
+          python3 -c 'p="${{ github.workspace }}/flycast-deps/gl_override.js"; s=open(p,"r",encoding="utf-8").read(); s=s.replace("} else if (name === 0x8B8C) {\n      str = '\''OpenGL ES GLSL ES 3.00'\'';","} else if (name === 0x8B8C) {\n      str = '\''OpenGL ES GLSL ES 3.00'\'';\n    } else if (name === 0x1F03) {\n      var ctx = (typeof GL.currentContext === '\''object'\'' && GL.currentContext) ? GL.currentContext.GLctx : null;\n      str = ctx ? (ctx.getSupportedExtensions() || []).join('\'' '\'') : '\'''\'';",1); open(p,"w",encoding="utf-8").write(s)'
           em++ -O3 -flto \
             -s WASM=1 \
             -s WASM_BIGINT \
