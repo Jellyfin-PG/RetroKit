@@ -30,7 +30,7 @@ jobs:
             {"name": "mupen64plus_next", "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "parallel_n64", "repo": "https://github.com/EmulatorJS/parallel-n64.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "desmume", "repo": "https://github.com/EmulatorJS/desmume.git", "build_dir": "desmume/src/frontend/libretro", "makefile": "Makefile.libretro", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
-            {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_OPENGL=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
+            {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
             {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "ppsspp", "repo": "https://github.com/EmulatorJS/ppsspp.git", "build_dir": "libretro/emscripten", "makefile": "", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
@@ -74,7 +74,7 @@ jobs:
 
       - name: Clone and compile 3D core (${{ matrix.name }})
         env:
-          EMCC_CFLAGS: "-O3 -msimd128 -mtail-call"
+          EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
           mkdir -p "${{ github.workspace }}/dist-cores"
@@ -108,7 +108,7 @@ jobs:
 
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
         env:
-          EMCC_CFLAGS: "-O3 -msimd128 -mtail-call"
+          EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           cd retroarch
           if [ -d ffmpeg-libs ]; then
