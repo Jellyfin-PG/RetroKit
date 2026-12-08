@@ -39,6 +39,7 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 | Nintendo Entertainment System (NES) | `fceumm`, `nestopia` | Libretro / EmulatorJS | `.nes`, `.fds`, `.unf` |
 | Game Boy / Game Boy Color | `gambatte`, `gearboy` | Libretro / EmulatorJS | `.gb`, `.gbc` |
 | Game Boy Advance | `mgba`, `vba_next` | Libretro / EmulatorJS | `.gba` |
+| Sega Dreamcast | `flycast` | Libretro | `.cdi`, `.gdi`, `.chd`, `.cue`, `.bin`, `.m3u` |
 | Sega Saturn | `yabause` | EmulatorJS | `.iso`, `.cue`, `.bin`, `.chd`, `.m3u` |
 | Sega Genesis / Mega Drive / 32X / CD | `genesis_plus_gx`, `picodrive` | Libretro / EmulatorJS | `.md`, `.gen`, `.smd`, `.32x`, `.iso`, `.chd` |
 | Sega Master System / Game Gear | `smsplus`, `gearsystem` | Libretro / EmulatorJS | `.sms`, `.gg` |
