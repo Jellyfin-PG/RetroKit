@@ -100,10 +100,8 @@ jobs:
             git submodule update --init --recursive
             cp -f "${{ github.workspace }}/core-src/patches/wasm-jit-phase1-modified.patch" /tmp/flycast-jit.patch
             sed -i 's/\r$//' /tmp/flycast-jit.patch
-            grep -oE '^diff --git a/[^ ]+ b/[^ ]+' /tmp/flycast-jit.patch | awk '{print substr($4, 3)}' | while read -r f; do
-              if [ -f "$f" ]; then sed -i 's/\r$//' "$f"; fi
-            done
-            git apply --ignore-whitespace /tmp/flycast-jit.patch
+            git apply --ignore-whitespace --exclude=shell/libretro/audiostream.cpp /tmp/flycast-jit.patch
+            python3 -c 'raw=open("/tmp/flycast-jit.patch","rb").read(); i=raw.find(b"diff --git a/shell/libretro/audiostream.cpp"); j=raw.find(b"\ndiff --git ",i+1); hunk=raw[i:j if j!=-1 else None].splitlines(); out=b"\n".join(l[1:] for l in hunk if l.startswith(b"+") and not l.startswith(b"+++"))+b"\n"; open("shell/libretro/audiostream.cpp","wb").write(out)'
             cp -f \
               "${{ github.workspace }}/core-src/patches/rec_wasm.cpp" \
               "${{ github.workspace }}/core-src/patches/wasm_emit.h" \
