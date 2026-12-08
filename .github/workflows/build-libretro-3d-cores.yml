@@ -34,7 +34,6 @@ jobs:
             {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "ppsspp", "repo": "https://github.com/EmulatorJS/ppsspp.git", "build_dir": "libretro/emscripten", "makefile": "", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "flycast", "repo": "https://github.com/nasomers/flycast-wasm.git", "build_dir": ".", "makefile": "", "extra_args": "", "ra_args": "HAVE_THREADS=0 HAVE_OPENGLES3=1 INITIAL_HEAP=268435456"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
@@ -93,41 +92,6 @@ jobs:
             mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
             cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
             (cd assets && zip -r "${{ github.workspace }}/dist-cores/ppsspp-assets.zip" .)
-          elif [ "${{ matrix.name }}" = "flycast" ]; then
-            git clone https://github.com/flyinghead/flycast.git "${{ github.workspace }}/flycast-src"
-            cd "${{ github.workspace }}/flycast-src"
-            git checkout 2c48c01
-            git submodule update --init --recursive
-            python3 -c 'raw=open("${{ github.workspace }}/core-src/patches/wasm-jit-phase1-modified.patch","rb").read().replace(b"\r\n",b"\n"); i=raw.find(b"diff --git a/shell/libretro/audiostream.cpp"); j=raw.find(b"\ndiff --git ",i+1); hunk=raw[i:j if j!=-1 else len(raw)].splitlines(); open("shell/libretro/audiostream.cpp","wb").write(b"\n".join(l[1:] for l in hunk if l.startswith(b"+") and not l.startswith(b"+++"))+b"\n"); open("/tmp/flycast-jit.patch","wb").write(raw[:i]+(raw[j+1:] if j!=-1 else b""))'
-            git apply --ignore-whitespace /tmp/flycast-jit.patch
-            mkdir -p core/rec-wasm
-            cp -f \
-              "${{ github.workspace }}/core-src/patches/rec_wasm.cpp" \
-              "${{ github.workspace }}/core-src/patches/wasm_emit.h" \
-              "${{ github.workspace }}/core-src/patches/wasm_module_builder.h" \
-              "${{ github.workspace }}/core-src/patches/fly_instrument.h" \
-              core/rec-wasm/
-            mkdir -p build-wasm-prod
-            cd build-wasm-prod
-            emcmake cmake "${{ github.workspace }}/flycast-src" \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DLIBRETRO=ON \
-              -DUSE_GLES=ON \
-              -DCMAKE_C_FLAGS="-DJIT_PROD_BUILD=1 -DFLY_RELEASE_BUILD=1" \
-              -DCMAKE_CXX_FLAGS="-DJIT_PROD_BUILD=1 -DFLY_RELEASE_BUILD=1"
-            emmake make -j"$(nproc)"
-            cp -f libflycast_libretro_emscripten.a libflycast_libretro_emscripten_stripped.a
-            emar d libflycast_libretro_emscripten_stripped.a \
-              CMakeFiles/flycast_libretro.dir/core/deps/libretro-common/file/file_path.c.o \
-              2>/dev/null || true
-            mkdir -p "${{ github.workspace }}/flycast-deps"
-            cp -f libflycast_libretro_emscripten_stripped.a "${{ github.workspace }}/flycast-deps/"
-            find . -name '*.a' ! -name 'libflycast_libretro_emscripten*.a' -exec cp -f {} "${{ github.workspace }}/flycast-deps/" \;
-            cp -f \
-              "${{ github.workspace }}/core-src/build/flycast_stubs.o" \
-              "${{ github.workspace }}/core-src/build/gl_override.js" \
-              "${{ github.workspace }}/flycast-deps/"
-            touch "${{ github.workspace }}/retroarch/libretro_emscripten.a"
           else
             cd "core-src/${{ matrix.build_dir }}"
             emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} -j"$(nproc)"
@@ -148,73 +112,19 @@ jobs:
             FFMPEG_LIBS=$(ls -1 ffmpeg-libs/*.a | tr '\n' ' ')
             echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
           fi
-          if [ "${{ matrix.name }}" = "flycast" ]; then
-            emmake make -f Makefile.emscripten \
-              LD=true \
-              LIBRETRO="${{ matrix.name }}" \
-              TARGET="${{ matrix.name }}_libretro.js" \
-              ${{ matrix.ra_args }} \
-              ASYNC=1 \
-              -j"$(nproc)"
-            RA_OBJS=$(find obj-emscripten -name "*.o" -type f | grep -vE \
-              "glsym_es3|libchdr_chd|libchdr_cdrom|libchdr_lzma|libchdr_bitstream|libchdr_huffman|libchdr_zlib|libchdr_flac|chd_stream|LzmaEnc|LzmaDec|Lzma2Dec|Lzma86Dec|flycast_stubs" \
-              | sort)
-            DEPS="${{ github.workspace }}/flycast-deps"
-            RA_EXPORTED_FUNCS=$(python3 -c 'import re; txt=open("Makefile.emscripten").read().replace("\\\n",""); m=re.search(r"^EXPORTED_FUNCTIONS\s*=\s*(.+)$",txt,re.M); print(",".join(f"\"{x.strip()}\"" for x in m.group(1).split(",") if x.strip()))')
-            RA_EXPORTS=$(python3 -c 'import re; txt=open("Makefile.emscripten").read().replace("\\\n",""); m=re.search(r"^EXPORTS\s*:=\s*(.+)$",txt,re.M); print(",".join(f"\"{x.strip()}\"" for x in m.group(1).split(",") if x.strip()))')
-            em++ -O3 -flto \
-              -s WASM=1 \
-              -s WASM_BIGINT \
-              -s MODULARIZE=1 \
-              -s EXPORT_ES6=1 \
-              -s EXPORT_NAME="libretro_flycast" \
-              -s EXPORTED_FUNCTIONS="[${RA_EXPORTED_FUNCS}]" \
-              -s EXPORTED_RUNTIME_METHODS="[${RA_EXPORTS}]" \
-              -s STACK_SIZE=4194304 \
-              -s INITIAL_MEMORY=268435456 \
-              -s ALLOW_MEMORY_GROWTH=1 \
-              -s ALLOW_TABLE_GROWTH \
-              -s ASYNCIFY=1 \
-              -s ASYNCIFY_STACK_SIZE=65536 \
-              -s 'ASYNCIFY_REMOVE=["Sh4Interpreter::*","i0*","i1*","addrspace::*","mmu_*","aica::*","Pvr*","pvr*","*ReadMem*","*WriteMem*","sh4_sched_tick*","*TA_*Param*"]' \
-              -s EXIT_RUNTIME=1 \
-              -s FORCE_FILESYSTEM=1 \
-              -s DISABLE_EXCEPTION_CATCHING=0 \
-              -s ERROR_ON_UNDEFINED_SYMBOLS=0 \
-              -s WARN_ON_UNDEFINED_SYMBOLS=0 \
-              -s FETCH=1 \
-              -fexceptions \
-              -Wl,--wrap=glGetString -Wl,--allow-undefined \
-              -s FULL_ES3=1 \
-              -s MIN_WEBGL_VERSION=2 \
-              -s MAX_WEBGL_VERSION=2 \
-              -s USE_ZLIB=1 \
-              -lopenal \
-              -lidbfs.js \
-              --js-library os/emscripten/library_platform_emscripten.js \
-              --js-library os/emscripten/library_rwebaudio.js \
-              --js-library os/emscripten/library_rwebcam.js \
-              --js-library "$DEPS/gl_override.js" \
-              "$DEPS/flycast_stubs.o" \
-              $RA_OBJS \
-              "$DEPS/libflycast_libretro_emscripten_stripped.a" \
-              $(ls -1 "$DEPS"/*.a | grep -v 'libflycast_libretro_emscripten_stripped.a') \
-              -o "${{ matrix.name }}_libretro.js"
-          else
-            POOL_SIZE=16
-            if [ "${{ matrix.name }}" = "ppsspp" ]; then
-              POOL_SIZE=32
-            fi
-            echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
-            emmake make -f Makefile.emscripten \
-              LD=em++ \
-              LIBRETRO="${{ matrix.name }}" \
-              TARGET="${{ matrix.name }}_libretro.js" \
-              ${{ matrix.ra_args }} \
-              PTHREAD_POOL_SIZE="${POOL_SIZE}" \
-              ASYNC=1 \
-              -j"$(nproc)"
+          POOL_SIZE=16
+          if [ "${{ matrix.name }}" = "ppsspp" ]; then
+            POOL_SIZE=32
           fi
+          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
+          emmake make -f Makefile.emscripten \
+            LD=em++ \
+            LIBRETRO="${{ matrix.name }}" \
+            TARGET="${{ matrix.name }}_libretro.js" \
+            ${{ matrix.ra_args }} \
+            PTHREAD_POOL_SIZE="${POOL_SIZE}" \
+            ASYNC=1 \
+            -j"$(nproc)"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
             cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
