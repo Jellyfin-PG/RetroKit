@@ -74,6 +74,8 @@ jobs:
           git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
 
       - name: Clone and compile 3D core (${{ matrix.name }})
+        env:
+          EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
           mkdir -p "${{ github.workspace }}/dist-cores"
@@ -143,6 +145,8 @@ jobs:
           fi
 
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
+        env:
+          EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           cd retroarch
           if [ -d ffmpeg-libs ]; then
@@ -206,6 +210,7 @@ jobs:
             if [ "${{ matrix.name }}" = "ppsspp" ]; then
               POOL_SIZE=32
             fi
+            echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
             emmake make -f Makefile.emscripten \
               LD=em++ \
               LIBRETRO="${{ matrix.name }}" \
