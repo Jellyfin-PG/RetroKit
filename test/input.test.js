@@ -8,6 +8,7 @@ import {
   LoveAdapter,
   Pico8Adapter,
   PlayAdapter,
+  PlayerInputChannel,
   RETROARCH_DISABLED_HOTKEYS,
   RuffleAdapter,
 } from '../dist/retrokit.js';
@@ -135,4 +136,81 @@ test('PlayAdapter, Pico8Adapter, LoveAdapter, RuffleAdapter are importable and h
   assert.equal(typeof Pico8Adapter, 'function');
   assert.equal(typeof LoveAdapter, 'function');
   assert.equal(typeof RuffleAdapter, 'function');
+});
+
+test('PlayerInputChannel OR-aggregates dual-mapped buttons, axes, and keys per player', () => {
+  const sent = [];
+  const mockAdapter = {
+    rawSendButton: (player, buttonId, pressed) =>
+      sent.push({ player, buttonId, pressed }),
+    rawSendAxis: () => {},
+  };
+
+  const p1 = new PlayerInputChannel(0, () => mockAdapter);
+  const p2 = new PlayerInputChannel(1, () => mockAdapter);
+  p1.clearBindings();
+  p2.clearBindings();
+
+  // Dual-map buttons 0 and 5 to ACTION_RIGHT (id 8) on Player 1, and buttons 2 and 3 to ACTION_RIGHT on Player 2
+  p1.setGamepadBinding('ACTION_RIGHT', 0);
+  p1.setGamepadBinding('ACTION_RIGHT', 5);
+  p1.setGamepadBinding('DPAD_UP', 12);
+  p1.setGamepadAxisToButtonBinding(1, -1, 'DPAD_UP');
+  p1.setKeyBinding('ACTION_RIGHT', 'KeyX');
+  p1.setKeyBinding('ACTION_RIGHT', 'KeyK');
+
+  p2.setGamepadBinding('ACTION_RIGHT', 2);
+  p2.setGamepadBinding('ACTION_RIGHT', 3);
+
+  const mkGamepad = (pressedIndices, axis1 = 0) => ({
+    buttons: Array.from({ length: 16 }, (_, i) => ({
+      pressed: pressedIndices.includes(i),
+      value: pressedIndices.includes(i) ? 1 : 0,
+    })),
+    axes: [0, axis1, 0, 0],
+  });
+
+  // Holding only button 0 on P1 keeps ACTION_RIGHT pressed across multiple frames
+  p1.handleGamepadState(mkGamepad([0]));
+  p1.handleGamepadState(mkGamepad([0]));
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), true);
+  assert.deepEqual(sent.filter((s) => s.player === 0 && s.buttonId === 8), [
+    { player: 0, buttonId: 8, pressed: true },
+  ]);
+
+  // Press button 5 while releasing button 0 -> stays pressed without releasing
+  p1.handleGamepadState(mkGamepad([0, 5]));
+  p1.handleGamepadState(mkGamepad([5]));
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), true);
+  assert.equal(
+    sent.filter((s) => s.player === 0 && s.buttonId === 8).length,
+    1,
+  );
+
+  // Release both gamepad buttons -> releases
+  p1.handleGamepadState(mkGamepad([]));
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), false);
+
+  // Dual-map gamepad D-pad button + stick axis-to-button
+  p1.handleGamepadState(mkGamepad([], -1));
+  assert.equal(p1.isButtonPressed('DPAD_UP'), true);
+  p1.handleGamepadState(mkGamepad([12], 0));
+  assert.equal(p1.isButtonPressed('DPAD_UP'), true);
+  p1.handleGamepadState(mkGamepad([], 0));
+  assert.equal(p1.isButtonPressed('DPAD_UP'), false);
+
+  // Dual-map keyboard keys
+  p1.handleKeyEvent('KeyX', true);
+  p1.handleKeyEvent('KeyK', true);
+  p1.handleKeyEvent('KeyX', false);
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), true);
+  p1.handleKeyEvent('KeyK', false);
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), false);
+
+  // Player 2 remains isolated on its own controller and dual map
+  p2.handleGamepadState(mkGamepad([2]));
+  assert.equal(p2.isButtonPressed('ACTION_RIGHT'), true);
+  assert.equal(p1.isButtonPressed('ACTION_RIGHT'), false);
+  p2.handleGamepadState(mkGamepad([]));
+  assert.equal(p2.isButtonPressed('ACTION_RIGHT'), false);
 });

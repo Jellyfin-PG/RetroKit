@@ -59,7 +59,8 @@ export class PlayerInputChannel {
     string,
     { gpAxisIndex: number; gpDir: 1 | -1; action: StandardButton }
   >();
-  private _gamepadAxisToButtonStates = new Map<string, boolean>();
+  private _heldKeysByAction = new Map<StandardButton, Set<string>>();
+  private _heldGamepadSourcesByAction = new Map<StandardButton, Set<string>>();
   private _gamepadAxisToAxisBindings = new Map<
     string,
     {
@@ -212,7 +213,8 @@ export class PlayerInputChannel {
     this._gamepadBindings.clear();
     this._gamepadAxisButtonBindings.clear();
     this._gamepadAxisToButtonBindings.clear();
-    this._gamepadAxisToButtonStates.clear();
+    this._heldKeysByAction.clear();
+    this._heldGamepadSourcesByAction.clear();
     this._gamepadAxisToAxisBindings.clear();
     this._gamepadAxisToAxisStates.clear();
     this._activeGamepadAxisButtonDirections.clear();
@@ -286,11 +288,42 @@ export class PlayerInputChannel {
     this._turboIntervals.clear();
   }
 
+  private _setSourceHeld(
+    store: Map<StandardButton, Set<string>>,
+    action: StandardButton,
+    sourceKey: string,
+    held: boolean,
+  ): void {
+    let sources = store.get(action);
+    if (held) {
+      if (!sources) {
+        sources = new Set<string>();
+        store.set(action, sources);
+      }
+      sources.add(sourceKey);
+    } else if (sources) {
+      sources.delete(sourceKey);
+      if (sources.size === 0) {
+        store.delete(action);
+      }
+    }
+  }
+
+  private _syncActionState(action: StandardButton): void {
+    const nextPressed =
+      (this._heldKeysByAction.get(action)?.size ?? 0) > 0 ||
+      (this._heldGamepadSourcesByAction.get(action)?.size ?? 0) > 0;
+    if ((this._buttonStates.get(action) ?? false) !== nextPressed) {
+      this.sendButton(action, nextPressed);
+    }
+  }
+
   public handleKeyEvent(keyCode: string, pressed: boolean): boolean {
     let handled = false;
     const action = this._keyBindings.get(keyCode);
     if (action) {
-      this.sendButton(action, pressed);
+      this._setSourceHeld(this._heldKeysByAction, action, keyCode, pressed);
+      this._syncActionState(action);
       handled = true;
     }
 
@@ -315,14 +348,24 @@ export class PlayerInputChannel {
   }
 
   public handleGamepadState(gamepad: Gamepad): void {
-    // Process buttons
+    const affectedActions = new Set<StandardButton>(
+      this._heldGamepadSourcesByAction.keys(),
+    );
+
+    // Process buttons (OR-aggregated per action so dual-mapped buttons don't overwrite each other)
     for (let i = 0; i < gamepad.buttons.length; i++) {
       const btn = gamepad.buttons[i];
       const pressed = btn.pressed || btn.value > 0.5;
 
       const action = this._gamepadBindings.get(i);
-      if (action && this._buttonStates.get(action) !== pressed) {
-        this.sendButton(action, pressed);
+      if (action) {
+        this._setSourceHeld(
+          this._heldGamepadSourcesByAction,
+          action,
+          `b:${i}`,
+          pressed,
+        );
+        affectedActions.add(action);
       }
 
       const axisBind = this._gamepadAxisButtonBindings.get(i);
@@ -351,11 +394,17 @@ export class PlayerInputChannel {
     for (const [key, bind] of this._gamepadAxisToButtonBindings.entries()) {
       const val = gamepad.axes[bind.gpAxisIndex] ?? 0;
       const pressed = bind.gpDir === 1 ? val > 0.5 : val < -0.5;
-      const prev = this._gamepadAxisToButtonStates.get(key) ?? false;
-      if (pressed !== prev) {
-        this._gamepadAxisToButtonStates.set(key, pressed);
-        this.sendButton(bind.action, pressed);
-      }
+      this._setSourceHeld(
+        this._heldGamepadSourcesByAction,
+        bind.action,
+        `a:${key}`,
+        pressed,
+      );
+      affectedActions.add(bind.action);
+    }
+
+    for (const action of affectedActions) {
+      this._syncActionState(action);
     }
 
     // Process gamepad axis-to-axis bindings (e.g. remapped or explicit stick axes)
