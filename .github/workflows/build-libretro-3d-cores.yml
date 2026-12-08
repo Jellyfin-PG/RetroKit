@@ -187,6 +187,9 @@ jobs:
               -s EXIT_RUNTIME=1 \
               -s FORCE_FILESYSTEM=1 \
               -s DISABLE_EXCEPTION_CATCHING=0 \
+              -s ERROR_ON_UNDEFINED_SYMBOLS=0 \
+              -s WARN_ON_UNDEFINED_SYMBOLS=0 \
+              -s FETCH=1 \
               -fexceptions \
               -Wl,--wrap=glGetString -Wl,--allow-undefined \
               -s FULL_ES3=1 \
@@ -194,6 +197,10 @@ jobs:
               -s MAX_WEBGL_VERSION=2 \
               -s USE_ZLIB=1 \
               -lopenal \
+              -lidbfs.js \
+              --js-library os/emscripten/library_platform_emscripten.js \
+              --js-library os/emscripten/library_rwebaudio.js \
+              --js-library os/emscripten/library_rwebcam.js \
               --js-library "$DEPS/gl_override.js" \
               "$DEPS/flycast_stubs.o" \
               $RA_OBJS \
