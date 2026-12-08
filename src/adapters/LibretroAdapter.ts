@@ -582,6 +582,15 @@ export class LibretroAdapter extends BaseCoreBridge {
     if (this._module?.FS) {
       this._ensureDirectories(this._module.FS, sysDir);
       this._module.FS.writeFile(`${sysDir}/${cleanName}`, data);
+      if (
+        this.id === 'flycast' ||
+        this.system === 'dc' ||
+        /^dc_/i.test(cleanName)
+      ) {
+        const dcDir = `${sysDir}/dc`;
+        this._ensureDirectories(this._module.FS, dcDir);
+        this._module.FS.writeFile(`${dcDir}/${cleanName}`, data);
+      }
       this.context?.onLog?.(
         `[LibretroAdapter] Injected BIOS: ${cleanName} (${data.byteLength} bytes)`,
         'info',
@@ -1173,6 +1182,20 @@ export class LibretroAdapter extends BaseCoreBridge {
                   `/home/web_user/retroarch/userdata/system/${biosName}`,
                   biosData,
                 );
+                if (
+                  this.id === 'flycast' ||
+                  this.system === 'dc' ||
+                  /^dc_/i.test(biosName)
+                ) {
+                  this._ensureDirectories(
+                    mod.FS,
+                    '/home/web_user/retroarch/userdata/system/dc',
+                  );
+                  mod.FS.writeFile(
+                    `/home/web_user/retroarch/userdata/system/dc/${biosName}`,
+                    biosData,
+                  );
+                }
                 this.context?.onLog?.(
                   `[LibretroAdapter] Flushed queued BIOS: ${biosName} (${biosData.byteLength} bytes)`,
                   'info',
@@ -1249,8 +1272,31 @@ export class LibretroAdapter extends BaseCoreBridge {
               mod.FS.writeFile(cfgPath, finalCfg);
             } catch (_) {}
 
-            // Pre-seed retroarch-core-options.cfg with any saved user options
-            const optionEntries = Object.entries(this._coreOptionsMap);
+            // Pre-seed retroarch-core-options.cfg with core defaults + any saved user options
+            const effectiveOptions: Record<string, string> = {
+              ...(this.id === 'flycast'
+                ? {
+                    reicast_boot_to_bios: 'disabled',
+                    reicast_hle_bios: this._pendingBios.has('dc_boot.bin')
+                      ? 'disabled'
+                      : 'enabled',
+                    reicast_threaded_rendering: 'disabled',
+                    reicast_synchronous_rendering: 'disabled',
+                    reicast_internal_resolution: '640x480',
+                    reicast_mipmapping: 'disabled',
+                    reicast_anisotropic_filtering: '1',
+                    reicast_texupscale: 'disabled',
+                    reicast_enable_rttb: 'disabled',
+                    reicast_enable_purupuru: 'disabled',
+                    reicast_alpha_sorting: 'per-strip (fast, least accurate)',
+                    reicast_delay_frame_swapping: 'disabled',
+                    reicast_frame_skipping: 'enabled',
+                    reicast_framerate: 'normal',
+                  }
+                : {}),
+              ...this._coreOptionsMap,
+            };
+            const optionEntries = Object.entries(effectiveOptions);
             if (optionEntries.length > 0) {
               const coreOptText = `${optionEntries.map(([k, v]) => `${k} = "${v}"`).join('\n')}\n`;
               for (const p of [

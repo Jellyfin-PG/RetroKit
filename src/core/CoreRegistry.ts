@@ -168,6 +168,28 @@ export class CoreRegistry {
     });
 
     this.registerCore({
+      id: 'flycast',
+      name: 'Sega Dreamcast (Flycast)',
+      system: 'dc',
+      family: 'libretro',
+      extensions: ['cdi', 'gdi', 'chd', 'cue', 'bin', 'm3u'],
+      needsWebGL2: true,
+      needsThreads: false,
+      capabilities: {
+        saveStates: true,
+        sram: true,
+        cheats: true,
+        coreOptions: true,
+        multiDisc: true,
+        shaders: false,
+        rewind: false,
+        variableSpeed: true,
+        maxPlayers: 4,
+        pointer: false,
+      },
+    });
+
+    this.registerCore({
       id: 'virtualjaguar',
       name: 'Atari Jaguar (Virtual Jaguar)',
       system: 'jaguar',
