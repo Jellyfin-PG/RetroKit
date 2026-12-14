@@ -72,4 +72,8 @@ export class CoreOptionsManager implements ICoreOptionsManager {
     this._listeners.add(callback);
     return () => this._listeners.delete(callback);
   }
+
+  public getOverrides(): ReadonlyMap<string, string> {
+    return this._optionOverrides;
+  }
 }

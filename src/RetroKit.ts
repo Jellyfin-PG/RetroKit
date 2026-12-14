@@ -322,9 +322,19 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     // Initialize adapter with environment context, inject BIOS, and load ROM.
     // If WorkerLibretroAdapter fails (e.g., OffscreenCanvas/AudioWorklet/worker import issues),
     // transparently fall back to main-thread LibretroAdapter with a fresh canvas.
+    const flushCoreOptionOverrides = (adapter: ICoreAdapter) => {
+      if (!adapter.capabilities.coreOptions) return;
+      for (const [k, v] of (
+        this.options as CoreOptionsManager
+      ).getOverrides()) {
+        adapter.rawSetOption(k, v);
+      }
+    };
+
     try {
       await this._adapter.init(buildAdapterContext());
       await this.bios.injectIntoAdapter(this._adapter);
+      flushCoreOptionOverrides(this._adapter);
       await this._adapter.loadGame(processedRom, options);
     } catch (err) {
       if (this._adapter instanceof WorkerLibretroAdapter) {
@@ -344,6 +354,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
         );
         await this._adapter.init(buildAdapterContext());
         await this.bios.injectIntoAdapter(this._adapter);
+        flushCoreOptionOverrides(this._adapter);
         await this._adapter.loadGame(processedRom, options);
       } else {
         throw err;
