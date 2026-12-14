@@ -208,17 +208,14 @@ export class LibretroAdapter extends BaseCoreBridge {
 
   public override async restart(): Promise<void> {
     if (!this._module) return;
-    if (!this._sendCommand('RESET')) {
-      if (typeof this._module._cmd_reset === 'function') {
-        this._module._cmd_reset();
-        this._module._cmd_reset();
-      } else {
-        this._dispatchKeyboardFallback(0, 100, true);
-        setTimeout(() => this._dispatchKeyboardFallback(0, 100, false), 50);
-      }
-    }
     if (this.isPausedInternal) {
       this.resume();
+    }
+    if (typeof this._module._cmd_reset === 'function') {
+      this._module._cmd_reset();
+    } else if (!this._sendCommand('RESET')) {
+      this._dispatchKeyboardFallback(0, 100, true);
+      setTimeout(() => this._dispatchKeyboardFallback(0, 100, false), 50);
     }
   }
 
@@ -445,6 +442,25 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   // --- In-Game Battery SRAM ---
+  private _findSaveFilesRecursive(fs: any, dir: string): string[] {
+    const found: string[] = [];
+    try {
+      if (!fs.analyzePath(dir).exists) return found;
+      const entries: string[] = fs.readdir(dir);
+      for (const entry of entries) {
+        if (entry === '.' || entry === '..') continue;
+        const full = `${dir}/${entry}`;
+        const stat = fs.stat(full);
+        if (fs.isDir(stat.mode)) {
+          found.push(...this._findSaveFilesRecursive(fs, full));
+        } else if (/\.(srm|mcd|sav)$/i.test(entry)) {
+          found.push(full);
+        }
+      }
+    } catch (_) {}
+    return found;
+  }
+
   public override async rawGetSram(): Promise<Uint8Array | null> {
     if (!this._module) return null;
 
@@ -454,6 +470,22 @@ export class LibretroAdapter extends BaseCoreBridge {
     ) {
       const raw = this._module.gameManager.getSaveFile();
       return raw ? new Uint8Array(raw) : null;
+    }
+
+    // Live RETRO_MEMORY_SAVE_RAM (id = 0) is authoritative while running
+    if (
+      this._started &&
+      this._module.HEAPU8 &&
+      typeof this._module._retro_get_memory_data === 'function' &&
+      typeof this._module._retro_get_memory_size === 'function'
+    ) {
+      try {
+        const size = this._module._retro_get_memory_size(0);
+        const ptr = size > 0 ? this._module._retro_get_memory_data(0) : 0;
+        if (ptr && size > 0) {
+          return new Uint8Array(this._module.HEAPU8.subarray(ptr, ptr + size));
+        }
+      } catch (_) {}
     }
 
     if (this._module.FS && this._sramPath) {
@@ -466,37 +498,19 @@ export class LibretroAdapter extends BaseCoreBridge {
         }
       } catch (_) {}
 
-      // Fallback: scan saves directory for any .srm / .mcd / .sav file
-      try {
-        const savesDir = '/home/web_user/retroarch/userdata/saves';
-        if (this._module.FS.analyzePath(savesDir).exists) {
-          const entries: string[] = this._module.FS.readdir(savesDir).filter(
-            (e: string) =>
-              e !== '.' && e !== '..' && /\.(srm|mcd|sav)$/i.test(e),
-          );
-          for (const entry of entries) {
-            const fileData = this._module.FS.readFile(`${savesDir}/${entry}`);
-            if (fileData && fileData.length > 0) {
-              return new Uint8Array(fileData);
-            }
+      // Fallback: recursively scan saves directory for any .srm / .mcd / .sav file
+      const files = this._findSaveFilesRecursive(
+        this._module.FS,
+        '/home/web_user/retroarch/userdata/saves',
+      );
+      for (const filePath of files) {
+        try {
+          const fileData = this._module.FS.readFile(filePath);
+          if (fileData && fileData.length > 0) {
+            return new Uint8Array(fileData);
           }
-        }
-      } catch (_) {}
-    }
-
-    // Live RETRO_MEMORY_SAVE_RAM (id = 0) fallback
-    if (
-      this._module.HEAPU8 &&
-      typeof this._module._retro_get_memory_data === 'function' &&
-      typeof this._module._retro_get_memory_size === 'function'
-    ) {
-      try {
-        const size = this._module._retro_get_memory_size(0);
-        const ptr = size > 0 ? this._module._retro_get_memory_data(0) : 0;
-        if (ptr && size > 0) {
-          return new Uint8Array(this._module.HEAPU8.subarray(ptr, ptr + size));
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
 
     return null;
@@ -516,6 +530,19 @@ export class LibretroAdapter extends BaseCoreBridge {
         );
         this._ensureDirectories(this._module.FS, dir);
         this._module.FS.writeFile(this._sramPath, data);
+
+        // Also update any existing core-sorted save file if present
+        const existingFiles = this._findSaveFilesRecursive(
+          this._module.FS,
+          '/home/web_user/retroarch/userdata/saves',
+        );
+        for (const filePath of existingFiles) {
+          if (filePath !== this._sramPath) {
+            try {
+              this._module.FS.writeFile(filePath, data);
+            } catch (_) {}
+          }
+        }
 
         if (
           this._module.gameManager &&
@@ -1227,6 +1254,9 @@ export class LibretroAdapter extends BaseCoreBridge {
               'fastforward_ratio = "3.0"',
               'slowmotion_ratio = "3.0"',
               'savefile_directory = "/home/web_user/retroarch/userdata/saves"',
+              'sort_savefiles_enable = "false"',
+              'sort_savefiles_by_content_enable = "false"',
+              'savefiles_in_content_dir = "false"',
               'autosave_interval = "5"',
               'savestate_directory = "/home/web_user/retroarch/userdata/states"',
               'sort_savestates_enable = "false"',
