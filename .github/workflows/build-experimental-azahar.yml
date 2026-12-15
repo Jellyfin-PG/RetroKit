@@ -37,6 +37,14 @@ jobs:
       - name: Clone and compile azahar (libretro)
         run: |
           git clone --depth 1 --recursive https://github.com/azahar-emu/azahar.git core-src
+          python3 -c '
+          p = "core-src/CMakeLists.txt"
+          s = open(p).read()
+          target = "find_package(tsl-robin-map QUIET)"
+          repl = target + "\nif (NOT TARGET tsl::robin_map)\n  add_subdirectory(externals/dynarmic/externals/robin-map EXCLUDE_FROM_ALL)\nendif()"
+          assert target in s
+          open(p, "w").write(s.replace(target, repl, 1))
+          '
           mkdir -p core-src/build-wasm
           cd core-src/build-wasm
           emcmake cmake .. \
