@@ -39,6 +39,7 @@ jobs:
           git clone --depth 1 --recursive https://github.com/EmulatorJS/azahar.git core-src
           sed -i 's/add_library(azahar_libretro SHARED/add_library(azahar_libretro STATIC/' core-src/src/citra_libretro/CMakeLists.txt
           echo 'extern "C" char* EmulatorJSShowKeyboard(const char*, int, int) { return nullptr; }' >> core-src/src/citra_libretro/citra_libretro.cpp
+          (cd core-src && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-pica-core-web.patch" && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-shader-interpreter-web.patch")
           mkdir -p core-src/build-emscripten
           cd core-src/build-emscripten
           emcmake cmake .. \
