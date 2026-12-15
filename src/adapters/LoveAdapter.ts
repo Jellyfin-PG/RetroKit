@@ -574,15 +574,24 @@ export class LoveAdapter extends BaseCoreBridge {
       if (!win._origOpen) {
         win._origOpen = win.open.bind(win);
         win.open = (url: string) => {
-          if (typeof url === 'string' && url.startsWith('javascript:')) {
-            const code = url.substring(11);
-            try {
-              // biome-ignore lint/security/noGlobalEval: Required by love.js Lua-to-JS bridge
-              win._output = window.eval(code);
-            } catch (e) {
-              console.warn('[LoveAdapter] eval error in openURL:', e);
+          if (typeof url === 'string') {
+            const normalized = url.trim().toLowerCase();
+            if (normalized.startsWith('javascript:')) {
+              const code = url.trim().substring(11);
+              try {
+                // biome-ignore lint/security/noGlobalEval: Required by love.js Lua-to-JS bridge
+                win._output = window.eval(code);
+              } catch (e) {
+                console.warn('[LoveAdapter] eval error in openURL:', e);
+              }
+              return null;
             }
-            return null;
+            if (
+              normalized.startsWith('data:') ||
+              normalized.startsWith('vbscript:')
+            ) {
+              return null;
+            }
           }
           return win._origOpen(url);
         };
