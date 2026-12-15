@@ -36,30 +36,26 @@ jobs:
 
       - name: Clone and compile azahar (libretro)
         run: |
-          git clone --depth 1 --recursive https://github.com/azahar-emu/azahar.git core-src
-          python3 -c '
-          p = "core-src/CMakeLists.txt"
-          s = open(p).read()
-          target = "find_package(tsl-robin-map QUIET)"
-          repl = target + "\nif (NOT TARGET tsl::robin_map)\n  add_subdirectory(externals/dynarmic/externals/robin-map EXCLUDE_FROM_ALL)\nendif()"
-          assert target in s
-          open(p, "w").write(s.replace(target, repl, 1))
-          '
-          mkdir -p core-src/build-wasm
-          cd core-src/build-wasm
+          git clone --depth 1 --recursive https://github.com/EmulatorJS/azahar.git core-src
+          mkdir -p core-src/build-emscripten
+          cd core-src/build-emscripten
           emcmake cmake .. \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-pthread -msimd128" \
+            -DCMAKE_C_FLAGS="-pthread -msimd128" \
             -DENABLE_LIBRETRO=ON \
             -DENABLE_QT=OFF \
             -DENABLE_SDL2=OFF \
-            -DENABLE_ROOM=OFF \
-            -DENABLE_WEB_SERVICE=OFF \
             -DENABLE_TESTS=OFF \
             -DENABLE_CUBEB=OFF \
-            -DUSE_SYSTEM_LIBS=OFF \
-            -DCMAKE_C_FLAGS="-pthread -O3" \
-            -DCMAKE_CXX_FLAGS="-pthread -O3"
+            -DENABLE_OPENAL=OFF \
+            -DENABLE_VULKAN=OFF \
+            -DENABLE_LIBUSB=OFF \
+            -DENABLE_SCRIPTING=OFF \
+            -DENABLE_WEB_SERVICE=OFF \
+            -DENABLE_SOFTWARE_RENDERER=OFF \
+            -DENABLE_GENERIC=ON
           ninja citra_libretro
           LIB_FILE=$(find . -name "*_libretro*.a" -o -name "*_libretro*.bc" | head -n 1)
           if [ -z "$LIB_FILE" ]; then
