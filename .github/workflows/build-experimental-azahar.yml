@@ -56,7 +56,7 @@ jobs:
             -DENABLE_WEB_SERVICE=OFF \
             -DENABLE_SOFTWARE_RENDERER=OFF \
             -DENABLE_GENERIC=ON
-          ninja citra_libretro
+          ninja
           LIB_FILE=$(find . -name "*_libretro*.a" -o -name "*_libretro*.bc" | head -n 1)
           if [ -z "$LIB_FILE" ]; then
             echo "No libretro archive produced!"
