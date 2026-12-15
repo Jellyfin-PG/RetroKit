@@ -45,7 +45,9 @@ jobs:
             LD=em++ \
             LIBRETRO="dosbox_pure" \
             TARGET="dosbox_pure_libretro.js" \
+            HAVE_THREADS=1 \
             INITIAL_HEAP=536870912 \
+            LFLAGS="-s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=4 -s ERROR_ON_UNDEFINED_SYMBOLS=0 -s WARN_ON_UNDEFINED_SYMBOLS=0" \
             -j"$(nproc)"
           mkdir -p "${{ github.workspace }}/dist-cores"
           cp -f dosbox_pure_libretro.js dosbox_pure_libretro.wasm "${{ github.workspace }}/dist-cores/"
