@@ -36,7 +36,7 @@ jobs:
             {"name": "picodrive", "repo": "https://github.com/libretro/picodrive.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "pcsx_rearmed", "repo": "https://github.com/libretro/pcsx_rearmed.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mednafen_pce_fast", "repo": "https://github.com/libretro/beetle-pce-fast-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
-            {"name": "fbneo", "repo": "https://github.com/libretro/FBNeo.git", "build_dir": "src/burner/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "fbneo", "repo": "https://github.com/libretro/FBNeo.git", "build_dir": "src/burner/libretro", "makefile": "Makefile", "extra_args": "ENABLE_RECOMPILER_FRAMEWORK=0", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mame2003_plus", "repo": "https://github.com/libretro/mame2003-plus-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mame2003", "repo": "https://github.com/libretro/mame2003-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "smsplus", "repo": "https://github.com/libretro/smsplus-gx.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
