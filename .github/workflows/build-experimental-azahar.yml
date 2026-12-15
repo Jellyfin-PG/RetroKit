@@ -69,9 +69,13 @@ jobs:
           find . -name "*.a" ! -path "*/CMakeFiles/*" ! -path "*/catch2/*" ! -name "*azahar_libretro*" -exec cp -f {} "${{ github.workspace }}/azahar-deps/" \;
 
       - name: Link azahar_libretro.js and .wasm
+        env:
+          EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           cd retroarch
-          AZAHAR_LIBS=$(find "${{ github.workspace }}/azahar-deps" -name "*.a" | tr '\n' ' ')
+          AZAHAR_LIBS=$(ls -1 "${{ github.workspace }}/azahar-deps/"*.a | tr '\n' ' ')
+          echo "LIBS += -Wl,--start-group ${AZAHAR_LIBS} -Wl,--end-group" >> Makefile.emscripten
+          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="azahar" \
@@ -80,7 +84,7 @@ jobs:
             HAVE_OPENGLES=1 \
             HAVE_OPENGLES3=1 \
             INITIAL_HEAP=536870912 \
-            LFLAGS="-Wl,--start-group ${AZAHAR_LIBS}-Wl,--end-group -s USE_PTHREADS=1 -s PTHREAD_POOL_SIZE=4 -s FULL_ES3=1 -s MIN_WEBGL_VERSION=2 -s MAX_WEBGL_VERSION=2 -s ERROR_ON_UNDEFINED_SYMBOLS=0 -s WARN_ON_UNDEFINED_SYMBOLS=0" \
+            PTHREAD_POOL_SIZE=16 \
             -j"$(nproc)"
           mkdir -p "${{ github.workspace }}/dist-cores"
           cp -f azahar_libretro.js azahar_libretro.wasm "${{ github.workspace }}/dist-cores/"
