@@ -32,7 +32,7 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 | Sony PlayStation (PSX) | `pcsx_rearmed`, `mednafen_psx_hw`, `beetle_psx` | EmulatorJS / Libretro | `.iso`, `.bin`, `.cue`, `.chd`, `.pbp` |
 | Sony PlayStation 2 (PS2) | `play` | Play! | `.iso`, `.bin`, `.chd`, `.cso`, `.isz` |
 | Sony PlayStation Portable (PSP) | `ppsspp` | EmulatorJS | `.iso`, `.cso`, `.pbp` |
-| Nintendo 3DS | `azahar` | EmulatorJS | `.3ds`, `.3dsx`, `.cia`, `.cxi` |
+| Nintendo 3DS | `azahar` | Libretro | `.3ds`, `.3dsx`, `.cia`, `.cxi` |
 | Nintendo DS | `melonds`, `desmume`, `desmume2015` | EmulatorJS | `.nds`, `.bin` |
 | Nintendo 64 | `mupen64plus_next`, `parallel_n64` | EmulatorJS / Libretro | `.n64`, `.z64`, `.v64` |
 | Super Nintendo (SNES) | `snes9x`, `bsnes` | Libretro / EmulatorJS | `.sfc`, `.smc` |
@@ -43,12 +43,12 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 | Sega Saturn | `yabause` | EmulatorJS | `.iso`, `.cue`, `.bin`, `.chd`, `.m3u` |
 | Sega Genesis / Mega Drive / 32X / CD | `genesis_plus_gx`, `picodrive` | Libretro / EmulatorJS | `.md`, `.gen`, `.smd`, `.32x`, `.iso`, `.chd` |
 | Sega Master System / Game Gear | `smsplus`, `gearsystem` | Libretro / EmulatorJS | `.sms`, `.gg` |
-| MS-DOS | `dosbox_pure` | EmulatorJS | `.exe`, `.com`, `.bat`, `.dos`, `.zip`, `.iso` |
+| MS-DOS | `dosbox_pure` | Libretro | `.exe`, `.com`, `.bat`, `.dos`, `.zip`, `.iso` |
 | 3DO Interactive Multiplayer | `opera` | EmulatorJS | `.iso`, `.chd`, `.cue` |
-| Atari Jaguar | `virtualjaguar` | EmulatorJS | `.jag`, `.j64`, `.rom`, `.bin` |
+| Atari Jaguar | `virtualjaguar` | Libretro | `.jag`, `.j64`, `.rom`, `.bin` |
 | Atari 2600 / 5200 / 7800 / Lynx | `stella2014`, `a5200`, `prosystem`, `handy` | EmulatorJS / Libretro | `.a26`, `.a52`, `.a78`, `.lnx` |
-| Commodore 64 / 128 / Amiga | `vice_x64sc`, `puae` | EmulatorJS | `.d64`, `.t64`, `.tap`, `.adf`, `.lha` |
-| Arcade / Capcom CPS-1 / CPS-2 | `fbneo`, `mame2003_plus` | EmulatorJS / Libretro | `.zip`, `.7z` |
+| Commodore 64 / 128 / Amiga | `vice_x64sc`, `puae` | Libretro | `.d64`, `.t64`, `.tap`, `.adf`, `.lha` |
+| Arcade / Capcom CPS-1 / CPS-2 | `fbneo`, `mame2003_plus` | Libretro | `.zip`, `.7z` |
 | PICO-8 | `pico8` | Lexaloffle Official | `.p8`, `.p8.png` |
 | LOVE (Love2D) | `love` | 2dengine love.js 11.5 | `.love`, `.zip` |
 | Adobe Flash | `ruffle` | Ruffle | `.swf` |

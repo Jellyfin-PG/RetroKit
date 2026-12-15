@@ -15,7 +15,7 @@ test('CoreRegistry has all expected cores and systems', () => {
 
   const azahar = CoreRegistry.getCore('azahar');
   assert.ok(azahar, 'Azahar (3DS) core should be registered');
-  assert.equal(azahar.family, 'emulatorjs');
+  assert.equal(azahar.family, 'libretro');
 
   const dos = CoreRegistry.getCore('dosbox_pure');
   assert.ok(dos, 'DOSBox Pure core should be registered');
