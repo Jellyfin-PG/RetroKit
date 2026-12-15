@@ -50,6 +50,12 @@ jobs:
             {"name": "opera", "repo": "https://github.com/libretro/opera-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "mednafen_pcfx", "repo": "https://github.com/libretro/beetle-pcfx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "gearcoleco", "repo": "https://github.com/drhelius/Gearcoleco.git", "build_dir": "platforms/libretro", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
+            {"name": "neocd", "repo": "https://github.com/libretro/neocd_libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "vecx", "repo": "https://github.com/libretro/libretro-vecx.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
+            {"name": "freechaf", "repo": "https://github.com/libretro/FreeChaF.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
+            {"name": "o2em", "repo": "https://github.com/libretro/libretro-o2em.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
+            {"name": "gw", "repo": "https://github.com/libretro/gw-libretro.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
+            {"name": "uzem", "repo": "https://github.com/libretro/libretro-uzem.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
