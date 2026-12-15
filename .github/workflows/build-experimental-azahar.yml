@@ -42,7 +42,7 @@ jobs:
           emcmake cmake .. \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_FLAGS="-pthread -msimd128" \
+            -DCMAKE_CXX_FLAGS="-pthread -msimd128 -include vector" \
             -DCMAKE_C_FLAGS="-pthread -msimd128" \
             -DENABLE_LIBRETRO=ON \
             -DENABLE_QT=OFF \
