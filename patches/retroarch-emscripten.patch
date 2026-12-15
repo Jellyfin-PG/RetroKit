@@ -18,7 +18,8 @@ diff --git a/runloop.c b/runloop.c
 index 10d045c..33bdb4f 100644
 --- a/runloop.c
 +++ b/runloop.c
-@@ -6940,6 +6940,35 @@ static INLINE void runloop_driver_pacing_input_sampled(void)
+@@ -7337,10 +7337,39 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
+  * RETRO_CORE_FLAG_INPUT_POLLED is set by whichever poll the mode calls
   * for - before retro_run() (early), in input_poll (normal), or here
   * (late) - so past the frame's poll a query costs one test in every
   * mode. */
@@ -51,12 +52,14 @@ index 10d045c..33bdb4f 100644
 +   retrokit_analog[port][idx][id] = value;
 +}
 +
- static int16_t core_input_state_cb(unsigned port,
+ static int16_t core_input_state_inst(unsigned slot, unsigned port,
        unsigned device, unsigned idx, unsigned id)
  {
-@@ -6952,6 +6981,21 @@ static int16_t core_input_state_cb(unsigned port,
-       runloop_state.current_core.flags |= RETRO_CORE_FLAG_INPUT_POLLED;
-    }
+    struct retro_core_t *core;
+    CORE_INSTANCE_PROBE("input_state", NULL, slot);
+@@ -7349,6 +7378,21 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
+          && core_poll_type_current() == POLL_TYPE_LATE)
+       core_input_poll_plain(core);
  
 +   if (retrokit_input_active && port < RETROKIT_MAX_PORTS)
 +   {
