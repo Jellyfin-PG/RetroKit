@@ -29,29 +29,43 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 
 | System | Primary Core / Adapter | Engine Family | File Formats |
 | :--- | :--- | :--- | :--- |
-| Sony PlayStation (PSX) | `pcsx_rearmed`, `mednafen_psx_hw`, `beetle_psx` | EmulatorJS / Libretro | `.iso`, `.bin`, `.cue`, `.chd`, `.pbp` |
+| Sony PlayStation (PSX) | `pcsx_rearmed`, `mednafen_psx_hw` | Libretro | `.iso`, `.bin`, `.cue`, `.chd`, `.pbp` |
 | Sony PlayStation 2 (PS2) | `play` | Play! | `.iso`, `.bin`, `.chd`, `.cso`, `.isz` |
-| Sony PlayStation Portable (PSP) | `ppsspp` | EmulatorJS | `.iso`, `.cso`, `.pbp` |
+| Sony PlayStation Portable (PSP) | `ppsspp` | Libretro | `.iso`, `.cso`, `.pbp` |
 | Nintendo 3DS | `azahar` | Libretro | `.3ds`, `.3dsx`, `.cia`, `.cxi` |
-| Nintendo DS | `melonds`, `desmume`, `desmume2015` | EmulatorJS | `.nds`, `.bin` |
-| Nintendo 64 | `mupen64plus_next`, `parallel_n64` | EmulatorJS / Libretro | `.n64`, `.z64`, `.v64` |
-| Super Nintendo (SNES) | `snes9x`, `bsnes` | Libretro / EmulatorJS | `.sfc`, `.smc` |
-| Nintendo Entertainment System (NES) | `fceumm`, `nestopia` | Libretro / EmulatorJS | `.nes`, `.fds`, `.unf` |
-| Game Boy / Game Boy Color | `gambatte`, `gearboy` | Libretro / EmulatorJS | `.gb`, `.gbc` |
-| Game Boy Advance | `mgba`, `vba_next` | Libretro / EmulatorJS | `.gba` |
+| Nintendo DS | `melonds`, `desmume` | Libretro | `.nds`, `.bin` |
+| Nintendo 64 | `mupen64plus_next`, `parallel_n64` | Libretro | `.n64`, `.z64`, `.v64` |
+| Super Nintendo (SNES) | `snes9x`, `snes9x2010` | Libretro | `.sfc`, `.smc` |
+| Nintendo Entertainment System (NES) | `fceumm`, `nestopia` | Libretro | `.nes`, `.fds`, `.unf` |
+| Game Boy / Game Boy Color | `gambatte`, `gearboy` | Libretro | `.gb`, `.gbc` |
+| Game Boy Advance | `mgba`, `vba_next` | Libretro | `.gba` |
+| Nintendo Virtual Boy | `mednafen_vb` | Libretro | `.vb`, `.vboy` |
+| Game & Watch | `gw` | Libretro | `.mgw` |
 | Sega Dreamcast | `flycast` | Libretro | `.cdi`, `.gdi`, `.chd`, `.cue`, `.bin`, `.m3u` |
-| Sega Saturn | `yabause` | EmulatorJS | `.iso`, `.cue`, `.bin`, `.chd`, `.m3u` |
-| Sega Genesis / Mega Drive / 32X / CD | `genesis_plus_gx`, `picodrive` | Libretro / EmulatorJS | `.md`, `.gen`, `.smd`, `.32x`, `.iso`, `.chd` |
-| Sega Master System / Game Gear | `smsplus`, `gearsystem` | Libretro / EmulatorJS | `.sms`, `.gg` |
+| Sega Saturn | `yabause` | Libretro | `.iso`, `.cue`, `.bin`, `.chd`, `.m3u` |
+| Sega Genesis / Mega Drive / 32X / CD | `genesis_plus_gx`, `picodrive` | Libretro | `.md`, `.gen`, `.smd`, `.32x`, `.iso`, `.chd` |
+| Sega Master System / Game Gear | `smsplus`, `gearsystem` | Libretro | `.sms`, `.gg` |
+| NEC PC Engine / TurboGrafx-16 / PC-FX | `mednafen_pce_fast`, `mednafen_pcfx` | Libretro | `.pce`, `.cue`, `.ccd`, `.chd`, `.iso` |
+| SNK Neo Geo CD | `neocd` | Libretro | `.cue`, `.chd`, `.iso` |
+| SNK Neo Geo Pocket / Color | `mednafen_ngp` | Libretro | `.ngp`, `.ngc` |
+| Bandai WonderSwan / Color | `mednafen_wswan` | Libretro | `.ws`, `.wsc` |
 | MS-DOS | `dosbox_pure` | Libretro | `.exe`, `.com`, `.bat`, `.dos`, `.zip`, `.iso` |
-| 3DO Interactive Multiplayer | `opera` | EmulatorJS | `.iso`, `.chd`, `.cue` |
+| 3DO Interactive Multiplayer | `opera` | Libretro | `.iso`, `.chd`, `.cue` |
+| Philips CD-i | `same_cdi` | EmulatorJS | `.chd`, `.cue`, `.iso` |
 | Atari Jaguar | `virtualjaguar` | Libretro | `.jag`, `.j64`, `.rom`, `.bin` |
-| Atari 2600 / 5200 / 7800 / Lynx | `stella2014`, `a5200`, `prosystem`, `handy` | EmulatorJS / Libretro | `.a26`, `.a52`, `.a78`, `.lnx` |
+| Atari 2600 / 5200 / 7800 / Lynx | `stella2014`, `a5200`, `prosystem`, `handy` | Libretro | `.a26`, `.a52`, `.a78`, `.lnx` |
+| ColecoVision | `gearcoleco` | Libretro | `.col`, `.rom`, `.bin` |
+| Intellivision | `freeintv` | Libretro | `.int`, `.bin`, `.rom` |
+| Vectrex | `vecx` | Libretro | `.vec`, `.bin`, `.gam` |
+| Fairchild Channel F | `freechaf` | Libretro | `.bin`, `.chf` |
+| Magnavox Odyssey2 | `o2em` | Libretro | `.bin` |
 | Commodore 64 / 128 / Amiga | `vice_x64sc`, `puae` | Libretro | `.d64`, `.t64`, `.tap`, `.adf`, `.lha` |
-| Arcade / Capcom CPS-1 / CPS-2 | `fbneo`, `mame2003_plus` | Libretro | `.zip`, `.7z` |
+| Arcade / Capcom CPS-1 / CPS-2 | `fbneo`, `mame2003_plus`, `mame2003` | Libretro | `.zip`, `.7z` |
+| Uzebox | `uzem` | Libretro | `.uze` |
 | PICO-8 | `pico8` | Lexaloffle Official | `.p8`, `.p8.png` |
 | LOVE (Love2D) | `love` | 2dengine love.js 11.5 | `.love`, `.zip` |
 | Adobe Flash | `ruffle` | Ruffle | `.swf` |
+| Fantasy Consoles & Ports | `tic80`, `wasm4`, `scummvm`, `prboom`, `tyrquake`, `nxengine` | Libretro | `.tic`, `.wasm`, `.wad`, `.pak`, `.exe` |
 
 ## Installation
 
