@@ -1,0 +1,69 @@
+name: Build Experimental DOSBox Pure Core
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish compiled dosbox_pure_libretro.js/.wasm to GitHub release (tag: cores-latest)'
+        type: boolean
+        default: false
+
+jobs:
+  build-dosbox-pure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout RetroKit (for RetroArch patch)
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 'latest'
+
+      - name: Clone RetroArch and apply RetroKit patch
+        run: |
+          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          cd retroarch
+          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+
+      - name: Clone and compile dosbox_pure
+        run: |
+          git clone --depth 1 --recursive https://github.com/EmulatorJS/dosbox-pure.git core-src
+          cd core-src
+          emmake make -f Makefile platform=emscripten -j"$(nproc)"
+          BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
+          if [ -z "$BC_FILE" ]; then
+            echo "No *_libretro_emscripten.bc produced!"
+            exit 1
+          fi
+          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+
+      - name: Link dosbox_pure_libretro.js and .wasm
+        run: |
+          cd retroarch
+          emmake make -f Makefile.emscripten \
+            LD=em++ \
+            LIBRETRO="dosbox_pure" \
+            TARGET="dosbox_pure_libretro.js" \
+            INITIAL_HEAP=536870912 \
+            -j"$(nproc)"
+          mkdir -p "${{ github.workspace }}/dist-cores"
+          cp -f dosbox_pure_libretro.js dosbox_pure_libretro.wasm "${{ github.workspace }}/dist-cores/"
+
+      - name: Upload dosbox_pure artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libretro-core-dosbox_pure
+          path: dist-cores/*
+
+      - name: Publish dosbox_pure to cores-latest release
+        if: ${{ inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view cores-latest >/dev/null 2>&1; then
+            gh release create cores-latest \
+              --title "RetroKit Libretro WASM Cores" \
+              --notes "Automated Emscripten builds of Libretro cores with RetroKit memory & input exports."
+          fi
+          gh release upload cores-latest dist-cores/* --clobber

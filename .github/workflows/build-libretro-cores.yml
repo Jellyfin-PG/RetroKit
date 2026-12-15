@@ -56,6 +56,11 @@ jobs:
             {"name": "o2em", "repo": "https://github.com/libretro/libretro-o2em.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
             {"name": "gw", "repo": "https://github.com/libretro/gw-libretro.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
             {"name": "uzem", "repo": "https://github.com/libretro/libretro-uzem.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
+            {"name": "virtualjaguar", "repo": "https://github.com/libretro/virtualjaguar-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "puae", "repo": "https://github.com/libretro/libretro-uae.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "vice_x64sc", "repo": "https://github.com/libretro/vice-libretro.git", "build_dir": ".", "makefile": "Makefile.x64sc", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "freeintv", "repo": "https://github.com/libretro/FreeIntv.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
+            {"name": "same_cdi", "repo": "https://github.com/libretro/same_cdi.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
