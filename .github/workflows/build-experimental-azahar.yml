@@ -38,6 +38,7 @@ jobs:
         run: |
           git clone --depth 1 --recursive https://github.com/EmulatorJS/azahar.git core-src
           sed -i 's/add_library(azahar_libretro SHARED/add_library(azahar_libretro STATIC/' core-src/src/citra_libretro/CMakeLists.txt
+          echo 'extern "C" char* EmulatorJSShowKeyboard(const char*, int, int) { return nullptr; }' >> core-src/src/citra_libretro/citra_libretro.cpp
           mkdir -p core-src/build-emscripten
           cd core-src/build-emscripten
           emcmake cmake .. \
