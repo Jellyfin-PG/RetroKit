@@ -18,7 +18,7 @@ diff --git a/runloop.c b/runloop.c
 index 10d045c..33bdb4f 100644
 --- a/runloop.c
 +++ b/runloop.c
-@@ -7337,10 +7337,39 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
+@@ -7337,9 +7337,38 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
   * RETRO_CORE_FLAG_INPUT_POLLED is set by whichever poll the mode calls
   * for - before retro_run() (early), in input_poll (normal), or here
   * (late) - so past the frame's poll a query costs one test in every
@@ -57,7 +57,7 @@ index 10d045c..33bdb4f 100644
  {
     struct retro_core_t *core;
     CORE_INSTANCE_PROBE("input_state", NULL, slot);
-@@ -7349,6 +7378,21 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
+@@ -7349,5 +7378,20 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
           && core_poll_type_current() == POLL_TYPE_LATE)
        core_input_poll_plain(core);
  
