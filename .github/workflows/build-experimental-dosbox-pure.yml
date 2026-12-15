@@ -30,6 +30,7 @@ jobs:
         run: |
           git clone --depth 1 --recursive https://github.com/EmulatorJS/dosbox-pure.git core-src
           cd core-src
+          python3 -c 'p="src/hardware/memory.cpp"; s=open(p).read(); open(p,"w").write("#include <new>\n"+s)'
           emmake make -f Makefile platform=emscripten -j"$(nproc)"
           BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
           if [ -z "$BC_FILE" ]; then
