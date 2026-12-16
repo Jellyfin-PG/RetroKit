@@ -1,0 +1,616 @@
+diff --git a/src/common/assert.h b/src/common/assert.h
+index 5f632a5..3424542 100644
+--- a/src/common/assert.h
++++ b/src/common/assert.h
+@@ -5,6 +5,12 @@
+ #pragma once
+ 
+ #include <cstdlib>
++#ifdef __EMSCRIPTEN__
++#include <cstdio>
++#define AZ_WEB_FAILURE(reason) std::fprintf(stderr, "[Azahar trap] %s:%d %s\n", __FILE__, __LINE__, reason)
++#else
++#define AZ_WEB_FAILURE(reason) ((void)0)
++#endif
+ #include "common/common_funcs.h"
+ #include "common/logging/backend.h"
+ #include "common/logging/log.h"
+@@ -17,6 +23,7 @@
+     do                                                                                             \
+         if (!(_a_)) [[unlikely]] {                                                                 \
+             []() CITRA_NO_INLINE CITRA_NO_RETURN {                                                 \
++                AZ_WEB_FAILURE(#_a_);                                                              \
+                 LOG_CRITICAL(Debug, "Assertion Failed!");                                          \
+                 Common::Log::Stop();                                                               \
+                 Crash();                                                                           \
+@@ -29,6 +36,7 @@
+     do                                                                                             \
+         if (!(_a_)) [[unlikely]] {                                                                 \
+             [&]() CITRA_NO_INLINE CITRA_NO_RETURN {                                                \
++                AZ_WEB_FAILURE(#_a_);                                                              \
+                 LOG_CRITICAL(Debug, "Assertion Failed!\n" __VA_ARGS__);                            \
+                 Common::Log::Stop();                                                               \
+                 Crash();                                                                           \
+@@ -39,6 +47,7 @@
+ 
+ #define UNREACHABLE()                                                                              \
+     ([]() CITRA_NO_INLINE CITRA_NO_RETURN {                                                        \
++        AZ_WEB_FAILURE("UNREACHABLE");                                                             \
+         LOG_CRITICAL(Debug, "Unreachable code!");                                                  \
+         Common::Log::Stop();                                                                       \
+         Crash();                                                                                   \
+@@ -47,6 +56,7 @@
+ 
+ #define UNREACHABLE_MSG(...)                                                                       \
+     ([&]() CITRA_NO_INLINE CITRA_NO_RETURN {                                                       \
++        AZ_WEB_FAILURE("UNREACHABLE");                                                             \
+         LOG_CRITICAL(Debug, "Unreachable code!\n" __VA_ARGS__);                                    \
+         Common::Log::Stop();                                                                       \
+         Crash();                                                                                   \
+diff --git a/src/video_core/custom_textures/custom_tex_manager.cpp b/src/video_core/custom_textures/custom_tex_manager.cpp
+index 58e5fe9..6ecdb04 100644
+--- a/src/video_core/custom_textures/custom_tex_manager.cpp
++++ b/src/video_core/custom_textures/custom_tex_manager.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <algorithm>
+ #include <json.hpp>
+ #include "common/file_util.h"
+ #include "common/literals.h"
+@@ -386,7 +387,11 @@ std::vector<FileUtil::FSTEntry> CustomTexManager::GetTextures(u64 title_id) {
+ }
+ 
+ void CustomTexManager::CreateWorkers() {
++#ifdef __EMSCRIPTEN__
++    const std::size_t num_workers = std::clamp(std::thread::hardware_concurrency() / 2, 1U, 2U);
++#else
+     const std::size_t num_workers = std::max(std::thread::hardware_concurrency(), 2U) >> 1;
++#endif
+     workers = std::make_unique<Common::ThreadWorker>(num_workers, "Custom textures");
+ }
+ 
+diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
+index 16c253f..aeeafe8 100644
+--- a/src/video_core/pica/pica_core.cpp
++++ b/src/video_core/pica/pica_core.cpp
+@@ -591,7 +591,7 @@ void PicaCore::LoadVertices(bool is_indexed) {
+                trace_collisions, emscripten_get_now() - trace_start);
+         }
+     });
+-    static u32 reported_paths = 0;
++    static thread_local u32 reported_paths = 0;
+     const u32 path = (Settings::values.use_hw_shader ? 1u : 0u) |
+         (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes ? 2u : 0u) |
+         (primitive_assembler.IsEmpty() ? 4u : 0u);
+@@ -623,7 +623,8 @@ void PicaCore::LoadVertices(bool is_indexed) {
+     constexpr std::size_t VERTEX_CACHE_SIZE = 256;
+     std::array<bool, VERTEX_CACHE_SIZE> vertex_cache_valid{};
+     std::array<u16, VERTEX_CACHE_SIZE> vertex_cache_ids;
+-    std::array<AttributeBuffer, VERTEX_CACHE_SIZE> vertex_cache;
++    // Keep the 64 KiB payload off the per-call WASM stack. Validity stays local.
++    static thread_local std::array<AttributeBuffer, VERTEX_CACHE_SIZE> vertex_cache;
+ 
+     // Compile the vertex shader for this batch.
+     ShaderUnit shader_unit;
+diff --git a/src/video_core/pica/shader_setup.cpp b/src/video_core/pica/shader_setup.cpp
+index 64647a4..ef243eb 100644
+--- a/src/video_core/pica/shader_setup.cpp
++++ b/src/video_core/pica/shader_setup.cpp
+@@ -81,7 +81,7 @@ void ShaderSetup::DoProgramCodeFixup() {
+     program_code_pending_fixup = false;
+ 
+     auto prepare_for_fixup = [this]() {
+-        memcpy(program_code_fixup.data(), program_code.data(), program_code.size());
++        program_code_fixup = program_code; // Copy words, not a byte count equal to the word count.
+         has_fixup = true;
+         program_code_hash_dirty = true;
+     };
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+index 09d9360..0e7a3fe 100644
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -1111,6 +1111,18 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+ template <class T>
+ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval interval) {
+     MICROPROFILE_SCOPE(RasterizerCache_DownloadSurface);
++#ifdef __EMSCRIPTEN__
++    // WebGL cannot read depth/stencil directly. Do not encode stale staging
++    // bytes into guest memory after a rejected readPixels call.
++    if (surface.type == SurfaceType::Depth || surface.type == SurfaceType::DepthStencil) {
++        static const bool warned = [] {
++            LOG_WARNING(Render_OpenGL, "WebGL depth/stencil download unavailable, preserving guest bytes");
++            return true;
++        }();
++        (void)warned;
++        return;
++    }
++#endif
+ 
+     const SurfaceParams flush_info = surface.FromInterval(interval);
+     const u32 flush_start = boost::icl::first(interval);
+diff --git a/src/video_core/renderer_opengl/gl_driver.cpp b/src/video_core/renderer_opengl/gl_driver.cpp
+index 1a6a100..5eff0de 100644
+--- a/src/video_core/renderer_opengl/gl_driver.cpp
++++ b/src/video_core/renderer_opengl/gl_driver.cpp
+@@ -137,7 +137,11 @@ void Driver::ReportDriverInfo() {
+ 
+ void Driver::DeduceGLES() {
+     // According to the spec, all GLES version strings must start with "OpenGL ES".
++#ifdef __EMSCRIPTEN__
++    is_gles = true; // WebGL version strings can also start with "WebGL".
++#else
+     is_gles = gl_version.starts_with("OpenGL ES");
++#endif
+ 
+     // TODO: Eliminate this global state and replace with driver references.
+     OpenGL::GLES = is_gles;
+diff --git a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+index ac8c41a..e338ea1 100644
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -33,7 +33,9 @@ using namespace Pica::Shader::Generator;
+ constexpr std::size_t VERTEX_BUFFER_SIZE = 16_MiB;
+ constexpr std::size_t INDEX_BUFFER_SIZE = 2_MiB;
+ constexpr std::size_t UNIFORM_BUFFER_SIZE = 8_MiB;
++#ifndef __EMSCRIPTEN__
+ constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
++#endif
+ 
+ GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
+     switch (topology) {
+@@ -64,10 +66,8 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
+     return GL_UNSIGNED_BYTE;
+ }
+ 
++#ifndef __EMSCRIPTEN__
+ [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
+-#if defined(__EMSCRIPTEN__)
+-    return TEXTURE_BUFFER_SIZE;
+-#else
+     // Use the smallest texel size from the texel views
+     // which corresponds to GL_RG32F
+     GLint max_texel_buffer_size = 0;
+@@ -80,8 +80,8 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
+     }
+ 
+     return candidate;
+-#endif
+ }
++#endif
+ 
+ } // Anonymous namespace
+ 
+@@ -93,9 +93,13 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+       res_cache{memory, custom_tex_manager, runtime, regs, renderer},
+       vertex_buffer{driver, GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE},
+       uniform_buffer{driver, GL_UNIFORM_BUFFER, UNIFORM_BUFFER_SIZE},
++#ifndef __EMSCRIPTEN__
+       index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE},
+       texture_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, false)},
+       texture_lf_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, true)} {
++#else
++      index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE} {
++#endif
+ 
+     // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
+     state.clip_distance[0] = true;
+@@ -155,7 +159,23 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+     state.texture_buffer_lut_rg.texture_buffer = texture_buffer_lut_rg.handle;
+     state.texture_buffer_lut_rgba.texture_buffer = texture_buffer_lut_rgba.handle;
+     state.Apply();
+-#if !defined(__EMSCRIPTEN__)
++#ifdef __EMSCRIPTEN__
++    // State::Apply bound these as 2D textures. Each row holds 128 entries.
++    const auto allocate = [](GLenum unit, GLenum format, GLsizei rows) {
++        glActiveTexture(unit);
++        glBindSampler(unit - GL_TEXTURE0, 0);
++        glTexStorage2D(GL_TEXTURE_2D, 1, format, 128, rows);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    };
++    allocate(TextureUnits::TextureBufferLUT_LF.Enum(), GL_RG32F,
++             2 * Pica::LightingRegs::NumLightingSampler + 1);
++    allocate(TextureUnits::TextureBufferLUT_RG.Enum(), GL_RG32F, 3);
++    allocate(TextureUnits::TextureBufferLUT_RGBA.Enum(), GL_RGBA32F, 4);
++    pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
++    pica.fog.lut_dirty = true;
++    pica.proctex.table_dirty = pica.proctex.TableAllDirty;
++#else
+     glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
+     glTexBuffer(GL_TEXTURE_BUFFER, GL_RG32F, texture_lf_buffer.GetHandle());
+     glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
+@@ -879,6 +899,67 @@ bool RasterizerOpenGL::AccelerateDisplay(const Pica::FramebufferConfig& config,
+     return true;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++// Fixed offsets allow partial updates without invalidating any other LUT.
++static void UploadPairs(const auto& lut, GLint& offset, GLint row) {
++    std::array<Common::Vec2f, 256> values;
++    ASSERT(lut.size() == 128 || lut.size() == 256);
++    for (std::size_t i = 0; i < lut.size(); ++i) {
++        values[i] = {lut[i].ToFloat(), lut[i].DiffToFloat()};
++    }
++    offset = row * 128;
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, 128, lut.size() / 128, GL_RG, GL_FLOAT,
++                    values.data());
++}
++
++void RasterizerOpenGL::SyncAndUploadLUTsLF() {
++    if (!pica.lighting.lut_dirty && !pica.fog.lut_dirty) {
++        return;
++    }
++    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++    glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
++    while (pica.lighting.lut_dirty) {
++        const u32 i = std::countr_zero(pica.lighting.lut_dirty);
++        UploadPairs(pica.lighting.luts[i], fs_data.lighting_lut_offset[i / 4][i % 4], 2 * i);
++        pica.lighting.lut_dirty &= ~(1u << i);
++    }
++    if (pica.fog.lut_dirty) {
++        UploadPairs(pica.fog.lut, fs_data.fog_lut_offset, 2 * Pica::LightingRegs::NumLightingSampler);
++        pica.fog.lut_dirty = false;
++    }
++    fs_data_dirty = true;
++}
++
++void RasterizerOpenGL::SyncAndUploadLUTs() {
++    auto& t = pica.proctex;
++    if (!t.table_dirty) {
++        return;
++    }
++    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++    glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
++    if (t.noise_lut_dirty)
++        UploadPairs(t.noise_table, fs_data.proctex_noise_lut_offset, 0);
++    if (t.color_map_dirty)
++        UploadPairs(t.color_map_table, fs_data.proctex_color_map_offset, 1);
++    if (t.alpha_map_dirty)
++        UploadPairs(t.alpha_map_table, fs_data.proctex_alpha_map_offset, 2);
++    glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
++    const auto upload = [](const auto& lut, GLint& offset, GLint row) {
++        std::array<Common::Vec4f, 256> values;
++        for (std::size_t i = 0; i < values.size(); ++i) {
++            values[i] = lut[i].ToVector() / 255.0f;
++        }
++        offset = row * 128;
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, 128, 2, GL_RGBA, GL_FLOAT, values.data());
++    };
++    if (t.lut_dirty)
++        upload(t.color_table, fs_data.proctex_lut_offset, 0);
++    if (t.diff_lut_dirty)
++        upload(t.color_diff_table, fs_data.proctex_diff_lut_offset, 2);
++    t.table_dirty = 0;
++    fs_data_dirty = true;
++}
++#else
+ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+     constexpr std::size_t max_size =
+         sizeof(Common::Vec2f) * 256 * Pica::LightingRegs::NumLightingSampler +
+@@ -1001,6 +1082,7 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+ 
+     texture_buffer.Unmap(bytes_used);
+ }
++#endif
+ 
+ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+     // glBindBufferRange also changes the generic buffer binding point, so we sync the state first.
+diff --git a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+index b529a56..280c0cc 100644
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h
+@@ -118,8 +118,10 @@ private:
+     OGLStreamBuffer vertex_buffer;
+     OGLStreamBuffer uniform_buffer;
+     OGLStreamBuffer index_buffer;
++#ifndef __EMSCRIPTEN__
+     OGLStreamBuffer texture_buffer;
+     OGLStreamBuffer texture_lf_buffer;
++#endif
+     GLint uniform_buffer_alignment;
+     std::size_t uniform_size_aligned_vs_pica;
+     std::size_t uniform_size_aligned_vs;
+diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+index 786fb3f..a21701c 100644
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -350,7 +350,11 @@ public:
+ ShaderProgramManager::ShaderProgramManager(Frontend::EmuWindow& emu_window_, const Driver& driver_,
+                                            u64 title_id, bool separable)
+     : emu_window{emu_window_}, driver{driver_},
++#ifdef __EMSCRIPTEN__
++      strict_context_required{true}, // WebGL objects belong to the owning context.
++#else
+       strict_context_required{emu_window.StrictContextRequired()},
++#endif
+       impl{std::make_unique<Impl>(driver_, title_id, separable)} {}
+ 
+ ShaderProgramManager::~ShaderProgramManager() = default;
+diff --git a/src/video_core/renderer_opengl/gl_state.cpp b/src/video_core/renderer_opengl/gl_state.cpp
+index ab0659e..3cae657 100644
+--- a/src/video_core/renderer_opengl/gl_state.cpp
++++ b/src/video_core/renderer_opengl/gl_state.cpp
+@@ -220,23 +220,28 @@ void OpenGLState::Apply() const {
+         }
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    constexpr GLenum lut_target = GL_TEXTURE_2D;
++#else
++    constexpr GLenum lut_target = GL_TEXTURE_BUFFER;
++#endif
+     // Texture buffer LUTs
+     if (texture_buffer_lut_lf.texture_buffer != cur_state.texture_buffer_lut_lf.texture_buffer) {
+         glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
+-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_lf.texture_buffer);
++        glBindTexture(lut_target, texture_buffer_lut_lf.texture_buffer);
+     }
+ 
+     // Texture buffer LUTs
+     if (texture_buffer_lut_rg.texture_buffer != cur_state.texture_buffer_lut_rg.texture_buffer) {
+         glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
+-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_rg.texture_buffer);
++        glBindTexture(lut_target, texture_buffer_lut_rg.texture_buffer);
+     }
+ 
+     // Texture buffer LUTs
+     if (texture_buffer_lut_rgba.texture_buffer !=
+         cur_state.texture_buffer_lut_rgba.texture_buffer) {
+         glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
+-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_rgba.texture_buffer);
++        glBindTexture(lut_target, texture_buffer_lut_rgba.texture_buffer);
+     }
+ 
+     // Color buffer
+diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+index e193f56..89bbc6b 100644
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include "common/color.h"
+ #include "common/scope_exit.h"
+ #include "common/settings.h"
+ #include "video_core/custom_textures/material.h"
+@@ -178,6 +179,10 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
+     const PixelFormat src_format = source.pixel_format;
+     const PixelFormat dst_format = dest.pixel_format;
+     ASSERT_MSG(src_format != dst_format, "Reinterpretation with the same format is invalid");
++#ifdef __EMSCRIPTEN__
++    // The web blit helper has no conversion programs or stencil texture views.
++    return false;
++#else
+     if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
+         blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
+     } else if (src_format == PixelFormat::RGBA4 && dst_format == PixelFormat::RGB5A1) {
+@@ -189,6 +194,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
+         return false;
+     }
+     return true;
++#endif
+ }
+ 
+ bool TextureRuntime::ClearTextureWithoutFbo(Surface& surface,
+@@ -501,7 +507,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
+ 
+     const u32 unscaled_width = download.texture_rect.GetWidth();
+     const u32 unscaled_height = download.texture_rect.GetHeight();
+-    glPixelStorei(GL_UNPACK_ROW_LENGTH, unscaled_width);
++    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+ 
+     // Scale down upscaled data before downloading it
+     if (res_scale != 1) {
+@@ -526,10 +532,38 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
+ 
+     Attach(GL_READ_FRAMEBUFFER, download.texture_level, 0, false);
+ 
++#ifdef __EMSCRIPTEN__
++    // Normalized color surfaces can be read as RGBA8. The staging area for
++    // a packed 16-bit format is too small for an in-place RGBA8 read.
++    const std::size_t count = std::size_t{unscaled_width} * unscaled_height;
++    const bool packed = GetInternalBytesPerPixel() == 2;
++    ASSERT(count <= staging.mapped.size() / (packed ? 2 : 4));
++    static thread_local std::vector<u8> scratch;
++    if (packed) {
++        scratch.resize(count * 4);
++    }
++    glReadPixels(download.texture_rect.left, download.texture_rect.bottom, unscaled_width,
++                 unscaled_height, GL_RGBA, GL_UNSIGNED_BYTE,
++                 packed ? scratch.data() : staging.mapped.data());
++    if (packed) {
++        for (std::size_t i = 0; i < count; ++i) {
++            const auto* src = scratch.data() + 4 * i;
++            const Common::Vec4<u8> color{src[0], src[1], src[2], src[3]};
++            auto* dst = staging.mapped.data() + 2 * i;
++            switch (pixel_format) {
++            case PixelFormat::RGB565: Common::Color::EncodeRGB565(color, dst); break;
++            case PixelFormat::RGB5A1: Common::Color::EncodeRGB5A1(color, dst); break;
++            case PixelFormat::RGBA4: Common::Color::EncodeRGBA4(color, dst); break;
++            default: UNREACHABLE();
++            }
++        }
++    }
++#else
+     // Read the pixel data to the staging buffer
+     const auto& tuple = runtime->GetFormatTuple(pixel_format);
+     glReadPixels(download.texture_rect.left, download.texture_rect.bottom, unscaled_width,
+                  unscaled_height, tuple.format, tuple.type, staging.mapped.data());
++#endif
+ 
+     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+ }
+@@ -698,7 +732,7 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
+     const GLenum min_filter = PicaToGL::TextureMinFilterMode(params.min_filter, params.mip_filter);
+     const GLenum wrap_s = PicaToGL::WrapMode(params.wrap_s);
+     const GLenum wrap_t = PicaToGL::WrapMode(params.wrap_t);
+-    const Common::Vec4f gl_color = PicaToGL::ColorRGBA8(params.border_color);
++
+     const auto lod_min = static_cast<float>(params.lod_min);
+     const auto lod_max = static_cast<float>(params.lod_max);
+ 
+@@ -708,10 +742,17 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
+     glSamplerParameteri(handle, GL_TEXTURE_MAG_FILTER, mag_filter);
+     glSamplerParameteri(handle, GL_TEXTURE_MIN_FILTER, min_filter);
+ 
++#ifdef __EMSCRIPTEN__
++    // WebGL has no border color. Approximate it with the nearest edge.
++    glSamplerParameteri(handle, GL_TEXTURE_WRAP_S, wrap_s == GL_CLAMP_TO_BORDER ? GL_CLAMP_TO_EDGE : wrap_s);
++    glSamplerParameteri(handle, GL_TEXTURE_WRAP_T, wrap_t == GL_CLAMP_TO_BORDER ? GL_CLAMP_TO_EDGE : wrap_t);
++#else
++    const Common::Vec4f gl_color = PicaToGL::ColorRGBA8(params.border_color);
+     glSamplerParameteri(handle, GL_TEXTURE_WRAP_S, wrap_s);
+     glSamplerParameteri(handle, GL_TEXTURE_WRAP_T, wrap_t);
+ 
+     glSamplerParameterfv(handle, GL_TEXTURE_BORDER_COLOR, gl_color.AsArray());
++#endif
+ 
+     glSamplerParameterf(handle, GL_TEXTURE_MIN_LOD, lod_min);
+     glSamplerParameterf(handle, GL_TEXTURE_MAX_LOD, lod_max);
+diff --git a/src/video_core/renderer_opengl/renderer_opengl.cpp b/src/video_core/renderer_opengl/renderer_opengl.cpp
+index a776e1a..d6edc8b 100644
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <vector>
+ #include "common/logging/log.h"
+ #include "common/microprofile.h"
+ #include "common/settings.h"
+@@ -157,8 +158,15 @@ void RendererOpenGL::RenderScreenshot() {
+ 
+         DrawScreens(layout, false);
+ 
++#ifdef __EMSCRIPTEN__
++        auto* pixels = static_cast<u8*>(settings.screenshot_bits);
++        glReadPixels(0, 0, layout.width, layout.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++        for (std::size_t i = 0; i < layout.width * layout.height; ++i)
++            std::swap(pixels[4 * i], pixels[4 * i + 2]);
++#else
+         glReadPixels(0, 0, layout.width, layout.height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
+                      settings.screenshot_bits);
++#endif
+ 
+         screenshot_framebuffer.Release();
+         state.draw.read_framebuffer = old_read_fb;
+@@ -298,6 +306,26 @@ void RendererOpenGL::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuff
+         state.Apply();
+ 
+         glActiveTexture(GL_TEXTURE0);
++#ifdef __EMSCRIPTEN__
++        // Convert BGR/ABGR without changing guest memory. Color fill is already RGB.
++        static thread_local std::vector<u8> converted;
++        if (framebuffer_data && !color_fill.is_enabled &&
++            (framebuffer.color_format == Pica::PixelFormat::RGB8 ||
++             framebuffer.color_format == Pica::PixelFormat::RGBA8)) {
++            converted.resize(std::size_t{width} * height * bpp);
++            for (u32 y = 0; y < height; ++y) {
++                for (u32 x = 0; x < width; ++x) {
++                    const auto* src = framebuffer_data + (y * pixel_stride + x) * bpp;
++                    auto* dst = converted.data() + (std::size_t{y} * width + x) * bpp;
++                    for (int c = 0; c < bpp; ++c)
++                        dst[c] = src[bpp - 1 - c];
++                }
++            }
++            framebuffer_data = converted.data();
++            pixel_stride = width;
++        }
++        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++#endif
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)pixel_stride);
+ 
+         // Update existing texture
+@@ -309,6 +337,9 @@ void RendererOpenGL::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuff
+                         screen_info.texture.gl_type, framebuffer_data);
+ 
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++#ifdef __EMSCRIPTEN__
++        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++#endif
+ 
+         state.texture_units[0].texture_2d = 0;
+         state.Apply();
+@@ -501,18 +532,6 @@ void RendererOpenGL::ConfigureFramebufferTexture(TextureInfo& texture,
+     glTexImage2D(GL_TEXTURE_2D, 0, internal_format, width, height, 0, texture.gl_format,
+                  texture.gl_type, nullptr);
+ 
+-#if defined(__EMSCRIPTEN__)
+-    if (format == Pica::PixelFormat::RGB8) {
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+-    } else if (format == Pica::PixelFormat::RGBA8) {
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_ALPHA);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_BLUE);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_GREEN);
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_RED);
+-    }
+-#endif
+-
+     state.texture_units[0].texture_2d = 0;
+     state.Apply();
+ }
+diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+index 4007d02..af4a8c2 100644
+--- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+@@ -1340,10 +1340,10 @@ void FragmentModule::DefineBindingsGL() {
+     // Uniform and texture buffers
+     out += FSUniformBlockDef;
+ #if defined(__EMSCRIPTEN__)
+-    out += "uniform sampler2D texture_buffer_lut_lf;\n";
+-    out += "uniform sampler2D texture_buffer_lut_rg;\n";
+-    out += "uniform sampler2D texture_buffer_lut_rgba;\n";
+-    out += "#define texelFetchBuf(s, i) texelFetch((s), ivec2((i), 0), 0)\n";
++    out += "uniform highp sampler2D texture_buffer_lut_lf;\n";
++    out += "uniform highp sampler2D texture_buffer_lut_rg;\n";
++    out += "uniform highp sampler2D texture_buffer_lut_rgba;\n";
++    out += "#define texelFetchBuf(s, i) texelFetch(s, ivec2(int(i) & 127, int(i) >> 7), 0)\n";
+     out += "float fma(float a, float b, float c) { return a * b + c; }\n";
+     out += "vec2 fma(vec2 a, vec2 b, vec2 c) { return a * b + c; }\n";
+     out += "vec3 fma(vec3 a, vec3 b, vec3 c) { return a * b + c; }\n";
+diff --git a/src/video_core/shader/shader_interpreter.cpp b/src/video_core/shader/shader_interpreter.cpp
+index 3cf1183..aa73ba9 100644
+--- a/src/video_core/shader/shader_interpreter.cpp
++++ b/src/video_core/shader/shader_interpreter.cpp
+@@ -109,9 +109,17 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
+     u32 loop_stack_size = 0;
+     u32 program_counter = entry_point;
+ 
++    // Preserve boost::circular_buffer push_back semantics on overflow.
++    const auto reserve_slot = [](auto& stack, u32& size) {
++        if (size == stack.size()) {
++            std::move(stack.begin() + 1, stack.end(), stack.begin());
++            --size;
++        }
++    };
++
+     const auto do_if = [&](Instruction instr, bool condition) {
+         if (condition) {
+-            ASSERT(if_stack_size < if_stack.size());
++            reserve_slot(if_stack, if_stack_size);
+             if_stack[if_stack_size++] = {
+                 .else_address = instr.flow_control.dest_offset,
+                 .end_address = instr.flow_control.dest_offset + instr.flow_control.num_instructions,
+@@ -122,7 +130,7 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
+     };
+ 
+     const auto do_call = [&](Instruction instr) {
+-        ASSERT(call_stack_size < call_stack.size());
++        reserve_slot(call_stack, call_stack_size);
+         call_stack[call_stack_size++] = {
+             .end_address = instr.flow_control.dest_offset + instr.flow_control.num_instructions,
+             .return_address = program_counter + 1,
+@@ -132,7 +140,7 @@ static void RunInterpreter(const ShaderSetup& setup, ShaderUnit& state,
+ 
+     const auto do_loop = [&](Instruction instr, const Common::Vec4<u8>& loop_param) {
+         const u8 previous_aL = static_cast<u8>(state.address_registers[2]);
+-        ASSERT(loop_stack_size < loop_stack.size());
++        reserve_slot(loop_stack, loop_stack_size);
+         loop_stack[loop_stack_size++] = {
+             .entry_address = program_counter + 1,
+             .end_address = instr.flow_control.dest_offset + 1,

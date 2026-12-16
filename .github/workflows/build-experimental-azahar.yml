@@ -3,6 +3,15 @@ name: Build Experimental Azahar (3DS) Core
 on:
   workflow_dispatch:
     inputs:
+      diagnostics:
+        description: 'Enable Emscripten assertions and stack checks'
+        type: boolean
+        default: true
+      workers:
+        description: 'Prestarted pthread workers (retain 16 for the first test)'
+        type: choice
+        options: ['16', '12', '8']
+        default: '16'
       publish_release:
         description: 'Publish compiled azahar_libretro.js/.wasm to GitHub release (tag: cores-latest)'
         type: boolean
@@ -30,16 +39,24 @@ jobs:
 
       - name: Clone RetroArch and apply RetroKit patch
         run: |
-          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          git init -q retroarch
+          git -C retroarch remote add origin https://github.com/libretro/RetroArch.git
+          git -C retroarch fetch --depth 1 origin 677d663b1c7cf982018f75ad91edba1102614a90
+          git -C retroarch checkout -q --detach FETCH_HEAD
           cd retroarch
           git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
 
       - name: Clone and compile azahar (libretro)
         run: |
-          git clone --depth 1 --recursive https://github.com/EmulatorJS/azahar.git core-src
+          git init -q core-src
+          git -C core-src remote add origin https://github.com/EmulatorJS/azahar.git
+          git -C core-src fetch --depth 1 origin 62cfcfb5e488f158f5f7ba83b725bb0ddd04da44
+          git -C core-src checkout -q --detach FETCH_HEAD
+          git -C core-src submodule update --init --recursive --depth 1
           sed -i 's/add_library(azahar_libretro SHARED/add_library(azahar_libretro STATIC/' core-src/src/citra_libretro/CMakeLists.txt
           echo 'extern "C" char* EmulatorJSShowKeyboard(const char*, int, int) { return nullptr; }' >> core-src/src/citra_libretro/citra_libretro.cpp
           (cd core-src && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-pica-core-web.patch" && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-shader-interpreter-web.patch")
+          git -C core-src apply "${{ github.workspace }}/patches/azahar-webgl2.patch"
           mkdir -p core-src/build-emscripten
           cd core-src/build-emscripten
           emcmake cmake .. \
@@ -72,12 +89,21 @@ jobs:
 
       - name: Link azahar_libretro.js and .wasm
         env:
+          DIAGNOSTICS: ${{ inputs.diagnostics }}
+          WORKERS: ${{ inputs.workers }}
           EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           cd retroarch
           AZAHAR_LIBS=$(ls -1 "${{ github.workspace }}/azahar-deps/"*.a | tr '\n' ' ')
           echo "LIBS += -Wl,--start-group ${AZAHAR_LIBS} -Wl,--end-group" >> Makefile.emscripten
-          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0 --profiling-funcs" >> Makefile.emscripten
+          # Keep these settings local to this link. The shared patch remains generic.
+          assertions=0
+          extra="--profiling-funcs -sPTHREAD_POOL_SIZE_STRICT=1"
+          if [[ "$DIAGNOSTICS" == true ]]; then
+            assertions=1
+            extra="$extra -sSTACK_OVERFLOW_CHECK=2"
+          fi
+          echo "LIBS += $extra" >> Makefile.emscripten
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="azahar" \
@@ -86,10 +112,30 @@ jobs:
             HAVE_OPENGLES=1 \
             HAVE_OPENGLES3=1 \
             INITIAL_HEAP=536870912 \
-            PTHREAD_POOL_SIZE=16 \
+            PTHREAD_POOL_SIZE="$WORKERS" \
+            ASSERTIONS="$assertions" \
             -j"$(nproc)"
           mkdir -p "${{ github.workspace }}/dist-cores"
           cp -f azahar_libretro.js azahar_libretro.wasm "${{ github.workspace }}/dist-cores/"
+          shopt -s nullglob
+          for helper in azahar_libretro*.worker.js azahar_libretro*.ww.js; do
+            cp "$helper" ../dist-cores/
+          done
+          mkdir -p ../azahar-debug
+          {
+            git rev-parse HEAD
+            git -C ../core-src rev-parse HEAD
+            emcc --version
+            echo "workers=$WORKERS diagnostics=$DIAGNOSTICS"
+            sha256sum ../dist-cores/*
+          } > ../azahar-debug/build.txt
+          python3 ../tools/azahar-symbols.py azahar_libretro.wasm > ../azahar-debug/functions.txt
+
+      - name: Upload matching debug information
+        uses: actions/upload-artifact@v4
+        with:
+          name: azahar-diagnostics
+          path: azahar-debug/*
 
       - name: Upload azahar artifacts
         uses: actions/upload-artifact@v4
