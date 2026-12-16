@@ -94,6 +94,9 @@ jobs:
           EMCC_CFLAGS: "-O3 -msimd128"
         run: |
           cd retroarch
+          test -s libretro_emscripten.a
+          # Only adjust this job's disposable checkout for current Emscripten.
+          sed -i 's/--no-heap-copy //g; s/-s WASM_BIGINT=1//g' Makefile.emscripten
           AZAHAR_LIBS=$(ls -1 "${{ github.workspace }}/azahar-deps/"*.a | tr '\n' ' ')
           echo "LIBS += -Wl,--start-group ${AZAHAR_LIBS} -Wl,--end-group" >> Makefile.emscripten
           # Keep these settings local to this link. The shared patch remains generic.
@@ -105,6 +108,7 @@ jobs:
           fi
           echo "LIBS += $extra" >> Makefile.emscripten
           emmake make -f Makefile.emscripten \
+            libretro= \
             LD=em++ \
             LIBRETRO="azahar" \
             TARGET="azahar_libretro.js" \
@@ -129,7 +133,100 @@ jobs:
             echo "workers=$WORKERS diagnostics=$DIAGNOSTICS"
             sha256sum ../dist-cores/*
           } > ../azahar-debug/build.txt
-          python3 ../tools/azahar-symbols.py azahar_libretro.wasm > ../azahar-debug/functions.txt
+
+      - name: Generate WASM function map
+        continue-on-error: true
+        run: |
+          python3 - dist-cores/azahar_libretro.wasm > "$RUNNER_TEMP/azahar-functions.txt" <<'PYTHON'
+          """Map browser WASM file offsets to names from the identical --profiling-funcs binary."""
+          import sys
+          import re
+          import bisect
+          from pathlib import Path
+
+          def uleb():
+              global pos
+              result = 0
+              for shift in range(0, 35, 7):
+                  b = data[pos]
+                  pos += 1
+                  result |= (b & 127) << shift
+                  if b < 128:
+                      return result
+              raise ValueError("invalid LEB128")
+
+          def string():
+              global pos
+              length = uleb()
+              pos += length
+              return data[pos-length:pos].decode("utf8", "replace")
+
+          data = Path(sys.argv[1]).read_bytes()
+          if data[:8] != b'\0asm\1\0\0\0':
+              sys.exit('Expected a decompressed WebAssembly module')
+          pos = 8
+          names, starts, ends = {}, [], []
+          imports = 0
+          while pos < len(data):
+              section = data[pos]
+              pos += 1
+              size = uleb()
+              end = pos + size
+              if end > len(data):
+                  sys.exit('Truncated module')
+              if section == 2:
+                  for _ in range(uleb()):
+                      string()
+                      string()
+                      kind = uleb()
+                      if kind == 0:
+                          imports += 1
+                          uleb()
+                      elif kind in (1, 2):
+                          if kind == 1:
+                              pos += 1
+                          flags = uleb()
+                          uleb()
+                          if flags & 1:
+                              uleb()
+                      elif kind in (3, 4):
+                          pos += 2 if kind == 3 else 1
+                          if kind == 4:
+                              uleb()
+                      else:
+                          sys.exit('Unsupported import type')
+              elif section == 10:
+                  for _ in range(uleb()):
+                      length = uleb()
+                      starts.append(pos)
+                      pos += length
+                      ends.append(pos)
+              elif section == 0 and string() == 'name':
+                  while pos < end:
+                      kind = uleb()
+                      length = uleb()
+                      following = pos + length
+                      if kind == 1:
+                          for _ in range(uleb()):
+                              index = uleb()
+                              names[index] = string()
+                      pos = following
+              pos = end
+          if not names:
+              print('No function names in this module. Use the matching unstripped binary.', file=sys.stderr)
+          def describe(i):
+              return f'{starts[i]:#x}..{ends[i]-1:#x} function[{imports+i}] {names.get(imports+i, "?")}'
+          if len(sys.argv) == 2:
+              for i in range(len(starts)):
+                  print(describe(i))
+          else:
+              for value in re.findall(r'0x[0-9a-fA-F]+', ' '.join(sys.argv[2:])):
+                  addr = int(value, 16)
+                  i = bisect.bisect_right(starts, addr) - 1
+                  print(value, describe(i) if i >= 0 and addr < ends[i] else 'outside code')
+          PYTHON
+          test -s "$RUNNER_TEMP/azahar-functions.txt"
+          mv "$RUNNER_TEMP/azahar-functions.txt" azahar-debug/functions.txt
 
       - name: Upload matching debug information
         uses: actions/upload-artifact@v4
