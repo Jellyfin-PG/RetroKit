@@ -112,7 +112,7 @@ export class LibretroAdapter extends BaseCoreBridge {
 
     await this._instantiateCoreModule();
 
-    if (options?.initialSram && options.initialSram instanceof Uint8Array) {
+    if (options?.initialSram) {
       await this.rawSetSram(options.initialSram);
     }
 
@@ -320,16 +320,53 @@ export class LibretroAdapter extends BaseCoreBridge {
       this._sendCommand('SAVE_STATE');
     }
 
-    // Poll until RetroArch writes the new state file (up to 2000ms)
-    for (let attempt = 0; attempt < 40; attempt++) {
+    // Poll until RetroArch finishes writing and closing the new state file (up to 6000ms)
+    let lastPath = '';
+    let lastSize = -1;
+    let stablePolls = 0;
+    for (let attempt = 0; attempt < 120; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       const found = this._findStateFiles(this._module.FS);
-      if (found.length > 0) {
+      if (found.length === 0) continue;
+
+      const candidate = found[0];
+      const d = candidate.data;
+      if (!d || d.byteLength === 0) continue;
+
+      // RetroArch #RZIPv files leave bytes 12..19 (total uncompressed size) as 0 until rzipstream_close() finishes.
+      const isRzip =
+        d.byteLength >= 20 &&
+        d[0] === 0x23 && // '#'
+        d[1] === 0x52 && // 'R'
+        d[2] === 0x5a && // 'Z'
+        d[3] === 0x49 && // 'I'
+        d[4] === 0x50 && // 'P'
+        d[5] === 0x76; // 'v'
+      if (isRzip) {
+        let hasTotalSize = false;
+        for (let i = 12; i < 20; i++) {
+          if (d[i] !== 0) {
+            hasTotalSize = true;
+            break;
+          }
+        }
+        if (!hasTotalSize) continue;
+      }
+
+      if (candidate.path === lastPath && d.byteLength === lastSize) {
+        stablePolls++;
+      } else {
+        lastPath = candidate.path;
+        lastSize = d.byteLength;
+        stablePolls = 0;
+      }
+
+      if (isRzip || stablePolls >= 1) {
         this.context?.onLog?.(
-          `[LibretroAdapter] Captured state snapshot: ${found[0].path} (${found[0].data.byteLength} bytes)`,
+          `[LibretroAdapter] Captured state snapshot: ${candidate.path} (${d.byteLength} bytes)`,
           'info',
         );
-        return found[0].data;
+        return d;
       }
     }
     this.context?.onLog?.(
@@ -375,26 +412,11 @@ export class LibretroAdapter extends BaseCoreBridge {
         }
 
         for (const name of baseNames) {
-          // Write snapshot to states directory
+          // Write snapshot to states directory (RetroArch slot 0 uses .state; avoid duplicating large 3D/PSP states 8x in MEMFS)
           this._module.FS.writeFile(`${statesDir}/${name}.state`, data);
-          this._module.FS.writeFile(`${statesDir}/${name}.state.auto`, data);
-          this._module.FS.writeFile(`${statesDir}/${name}.state0`, data);
-          this._module.FS.writeFile(`${statesDir}/${name}.state1`, data);
           if (slot > 1) {
             this._module.FS.writeFile(
               `${statesDir}/${name}.state${slot}`,
-              data,
-            );
-          }
-
-          // Write snapshot to content directory (RetroArch default fallback)
-          this._module.FS.writeFile(`${contentDir}/${name}.state`, data);
-          this._module.FS.writeFile(`${contentDir}/${name}.state.auto`, data);
-          this._module.FS.writeFile(`${contentDir}/${name}.state0`, data);
-          this._module.FS.writeFile(`${contentDir}/${name}.state1`, data);
-          if (slot > 1) {
-            this._module.FS.writeFile(
-              `${contentDir}/${name}.state${slot}`,
               data,
             );
           }
@@ -415,9 +437,10 @@ export class LibretroAdapter extends BaseCoreBridge {
           this._dispatchKeyboardFallback(0, 102, false);
         }
 
-        // Allow RetroArch 1-2 frames to process LOAD_STATE (and its run_frames_and_pause)
+        // Allow RetroArch to finish decompressing/deserializing LOAD_STATE (and its run_frames_and_pause)
         // before returning so modal-close resume() runs after RetroArch settles.
-        await new Promise((r) => setTimeout(r, 80));
+        const settleMs = data.byteLength > 2 * 1024 * 1024 ? 600 : 80;
+        await new Promise((r) => setTimeout(r, settleMs));
 
         this.context?.onLog?.(
           `[LibretroAdapter] Injected state data into FS and triggered LOAD_STATE`,
@@ -461,7 +484,37 @@ export class LibretroAdapter extends BaseCoreBridge {
     return found;
   }
 
-  public override async rawGetSram(): Promise<Uint8Array | null> {
+  private _collectDirectoryFilesRecursive(
+    fs: any,
+    rootDir: string,
+    relDir = '',
+    out: Record<string, Uint8Array> = {},
+  ): Record<string, Uint8Array> {
+    try {
+      const targetDir = relDir ? `${rootDir}/${relDir}` : rootDir;
+      if (!fs.analyzePath(targetDir).exists) return out;
+      const entries: string[] = fs.readdir(targetDir);
+      for (const entry of entries) {
+        if (entry === '.' || entry === '..') continue;
+        const full = `${targetDir}/${entry}`;
+        const rel = relDir ? `${relDir}/${entry}` : entry;
+        const stat = fs.stat(full);
+        if (fs.isDir(stat.mode)) {
+          this._collectDirectoryFilesRecursive(fs, rootDir, rel, out);
+        } else {
+          const data = fs.readFile(full);
+          if (data) {
+            out[rel] = new Uint8Array(data);
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  public override async rawGetSram(): Promise<
+    Uint8Array | Record<string, Uint8Array> | null
+  > {
     if (!this._module) return null;
 
     if (
@@ -511,6 +564,23 @@ export class LibretroAdapter extends BaseCoreBridge {
           }
         } catch (_) {}
       }
+
+      // Directory-based Memory Stick / SaveData cores (e.g. PPSSPP PSP/SAVEDATA)
+      if (this.id === 'ppsspp' || this.system === 'psp') {
+        const savesRoot = '/home/web_user/retroarch/userdata/saves';
+        const saveDataMap: Record<string, Uint8Array> = {};
+        for (const sub of ['PSP/SAVEDATA', 'PPSSPP/PSP/SAVEDATA']) {
+          this._collectDirectoryFilesRecursive(
+            this._module.FS,
+            savesRoot,
+            sub,
+            saveDataMap,
+          );
+        }
+        if (Object.keys(saveDataMap).length > 0) {
+          return saveDataMap;
+        }
+      }
     }
 
     return null;
@@ -519,7 +589,31 @@ export class LibretroAdapter extends BaseCoreBridge {
   public override async rawSetSram(
     data: Uint8Array | Record<string, Uint8Array>,
   ): Promise<boolean> {
-    if (!this._module || !(data instanceof Uint8Array)) return false;
+    if (!this._module) return false;
+
+    if (!(data instanceof Uint8Array)) {
+      if (!data || typeof data !== 'object' || !this._module.FS) return false;
+      const savesRoot = '/home/web_user/retroarch/userdata/saves';
+      let wroteAny = false;
+      for (const [rawRelPath, fileBytes] of Object.entries(data)) {
+        if (!(fileBytes instanceof Uint8Array)) continue;
+        const cleanRel = rawRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel || cleanRel.split('/').includes('..')) continue;
+        const targetPath = `${savesRoot}/${cleanRel}`;
+        const parentDir = targetPath.substring(0, targetPath.lastIndexOf('/'));
+        try {
+          this._ensureDirectories(this._module.FS, parentDir);
+          this._module.FS.writeFile(targetPath, fileBytes);
+          wroteAny = true;
+        } catch (e) {
+          console.warn(
+            `[LibretroAdapter] Failed to write multi-file save ${cleanRel}:`,
+            e,
+          );
+        }
+      }
+      return wroteAny;
+    }
 
     let wrote = false;
     if (this._module.FS) {
