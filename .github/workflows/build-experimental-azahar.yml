@@ -77,7 +77,7 @@ jobs:
           cd retroarch
           AZAHAR_LIBS=$(ls -1 "${{ github.workspace }}/azahar-deps/"*.a | tr '\n' ' ')
           echo "LIBS += -Wl,--start-group ${AZAHAR_LIBS} -Wl,--end-group" >> Makefile.emscripten
-          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
+          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0 --profiling-funcs" >> Makefile.emscripten
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="azahar" \
