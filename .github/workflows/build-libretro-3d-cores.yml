@@ -7,6 +7,14 @@ on:
         description: 'Optional single 3D core to build (leave empty for all)'
         required: false
         default: ''
+      n64_texture_simd:
+        description: 'Apply the N64 texture SIMD patches'
+        type: boolean
+        default: true
+      n64_lto_compare:
+        description: 'Build matched N64 baseline and LTO artifacts (no release upload)'
+        type: boolean
+        default: false
       publish_release:
         description: 'Upload compiled *_libretro.js/.wasm to cores-latest release'
         type: boolean
@@ -22,9 +30,11 @@ jobs:
         id: set-matrix
         env:
           INPUT_CORE: ${{ inputs.core }}
+          N64_LTO_COMPARE: ${{ inputs.n64_lto_compare }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           python3 - <<'EOF'
-          import json, os
+          import json, os, re, subprocess
 
           cores = [
             {"name": "mupen64plus_next", "repo": "https://github.com/EmulatorJS/mupen64plus-libretro-nx.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
@@ -42,6 +52,31 @@ jobs:
             if not cores:
               raise SystemExit(f"Unknown core: {target}")
 
+          if os.environ.get("N64_LTO_COMPARE") == "true":
+            n64_names = {"mupen64plus_next", "parallel_n64"}
+            if target and target not in n64_names:
+              raise SystemExit("N64 LTO comparison supports only mupen64plus_next or parallel_n64.")
+            if os.environ.get("PUBLISH_RELEASE") == "true":
+              raise SystemExit("Turn off publish_release for an N64 LTO comparison.")
+
+            def resolve_head(repo):
+              result = subprocess.check_output(
+                ["git", "ls-remote", "--exit-code", repo, "HEAD"], text=True
+              ).split()
+              if len(result) != 2 or result[1] != "HEAD" or not re.fullmatch(r"[0-9a-f]{40}", result[0]):
+                raise SystemExit(f"Could not resolve HEAD for {repo}")
+              return result[0]
+
+            ra_ref = resolve_head("https://github.com/libretro/RetroArch.git")
+            pairs = []
+            for core in cores:
+              if core["name"] not in n64_names:
+                continue
+              core_ref = resolve_head(core["repo"])
+              for variant in ("baseline", "lto"):
+                pairs.append(dict(core, variant=variant, core_ref=core_ref, ra_ref=ra_ref))
+            cores = pairs
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write("matrix=" + json.dumps({"include": cores}) + "\n")
           EOF
@@ -52,6 +87,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      N64_VARIANT: ${{ matrix.variant }}
+      RA_REF: ${{ matrix.ra_ref }}
+      CORE_REF: ${{ matrix.core_ref }}
 
     steps:
       - name: Checkout RetroKit (for RetroArch patch)
@@ -68,15 +107,52 @@ jobs:
 
       - name: Clone RetroArch and apply RetroKit patch
         run: |
-          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          RA_REPO=https://github.com/libretro/RetroArch.git
+          if [ -n "$RA_REF" ]; then
+            git init -q retroarch
+            git -C retroarch remote add origin "$RA_REPO"
+            git -C retroarch fetch --depth 1 origin "$RA_REF"
+            git -C retroarch checkout -q --detach FETCH_HEAD
+            test "$(git -C retroarch rev-parse HEAD)" = "$RA_REF"
+          else
+            git clone --depth 1 "$RA_REPO" retroarch
+          fi
           cd retroarch
           git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
 
       - name: Clone and compile 3D core (${{ matrix.name }})
         env:
           EMCC_CFLAGS: "-O3 -msimd128"
+          N64_TEXTURE_SIMD: ${{ inputs.n64_texture_simd }}
         run: |
-          git clone --depth 1 --recursive "${{ matrix.repo }}" core-src
+          CORE_REPO="${{ matrix.repo }}"
+          if [ -n "$CORE_REF" ]; then
+            git init -q core-src
+            git -C core-src remote add origin "$CORE_REPO"
+            git -C core-src fetch --depth 1 origin "$CORE_REF"
+            git -C core-src checkout -q --detach FETCH_HEAD
+            test "$(git -C core-src rev-parse HEAD)" = "$CORE_REF"
+            git -C core-src submodule update --init --recursive
+          else
+            git clone --depth 1 --recursive "$CORE_REPO" core-src
+          fi
+          n64_patch=""
+          if [ "$N64_TEXTURE_SIMD" = "true" ]; then
+            case "${{ matrix.name }}" in
+              mupen64plus_next) n64_patch="mupen64plus-next-wasm-texture-simd.patch" ;;
+              parallel_n64) n64_patch="parallel-n64-wasm-texture-simd.patch" ;;
+            esac
+          fi
+          if [ -n "$n64_patch" ]; then
+            patch_path="${{ github.workspace }}/patches/$n64_patch"
+            if [ ! -f "$patch_path" ]; then
+              echo "Required core patch is missing: patches/$n64_patch" >&2
+              exit 1
+            fi
+            git -C core-src apply --check "$patch_path"
+            git -C core-src apply "$patch_path"
+            echo "Applied patches/$n64_patch"
+          fi
           mkdir -p "${{ github.workspace }}/dist-cores"
           if [ "${{ matrix.name }}" = "ppsspp" ]; then
             sed -i 's|device = new CHDFileBlockDevice(fileLoader);|device = nullptr;|g' core-src/Core/FileSystems/BlockDevices.cpp
@@ -94,7 +170,12 @@ jobs:
             (cd assets && zip -r "${{ github.workspace }}/dist-cores/ppsspp-assets.zip" .)
           else
             cd "core-src/${{ matrix.build_dir }}"
-            emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} -j"$(nproc)"
+            core_perf_args=()
+            if [ "$N64_VARIANT" = "lto" ]; then
+              # Both N64 forks add -flto to C/C++ via HAVE_LTCG.
+              core_perf_args+=(HAVE_LTCG=1 AR=emar)
+            fi
+            emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} "${core_perf_args[@]}" -j"$(nproc)"
             BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
             if [ -z "$BC_FILE" ]; then
               echo "No *_libretro_emscripten.bc produced!"
@@ -117,28 +198,58 @@ jobs:
             POOL_SIZE=32
           fi
           echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
+          link_perf_args=()
+          if [ "$N64_VARIANT" = "lto" ]; then
+            # RetroArch's LTO switch adds -flto at the final link.
+            link_perf_args+=(LTO=1)
+          fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
             TARGET="${{ matrix.name }}_libretro.js" \
             ${{ matrix.ra_args }} \
             PTHREAD_POOL_SIZE="${POOL_SIZE}" \
-            ASYNC=1 \
+            ASYNC=1 "${link_perf_args[@]}" \
             -j"$(nproc)"
           cp -f "${{ matrix.name }}_libretro.js" "${{ matrix.name }}_libretro.wasm" "${{ github.workspace }}/dist-cores/"
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
             cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
           fi
 
+      - name: Record N64 comparison build provenance
+        if: ${{ inputs.n64_lto_compare }}
+        env:
+          N64_TEXTURE_SIMD: ${{ inputs.n64_texture_simd }}
+        run: |
+          {
+            printf 'variant=%s\nretroarch_commit=%s\ncore_commit=%s\n' "$N64_VARIANT" "$RA_REF" "$CORE_REF"
+            printf 'retrokit_commit=%s\n' "$(git rev-parse HEAD)"
+            emcc --version | sed -n '1p'
+            sha256sum patches/retroarch-emscripten.patch
+            printf 'n64_texture_simd=%s\n' "$N64_TEXTURE_SIMD"
+            if [ "$N64_TEXTURE_SIMD" = "true" ]; then
+              case "${{ matrix.name }}" in
+                mupen64plus_next) sha256sum patches/mupen64plus-next-wasm-texture-simd.patch ;;
+                parallel_n64) sha256sum patches/parallel-n64-wasm-texture-simd.patch ;;
+              esac
+            fi
+            (cd dist-cores && sha256sum -- *.js *.wasm)
+          } > dist-cores/build-info.txt
+          {
+            printf '### %s (%s)\n\n' '${{ matrix.name }}' "$N64_VARIANT"
+            printf 'WASM size: %s bytes. See the artifact for build hashes.\n' \
+              "$(wc -c < 'dist-cores/${{ matrix.name }}_libretro.wasm')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload 3D core artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: libretro-3d-core-${{ matrix.name }}
+          name: libretro-3d-core-${{ matrix.name }}${{ matrix.variant && format('-{0}', matrix.variant) || '' }}
           path: dist-cores/*
 
   publish:
     needs: build-core
-    if: ${{ inputs.publish_release == true }}
+    if: ${{ inputs.publish_release == true && !inputs.n64_lto_compare }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

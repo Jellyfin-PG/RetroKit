@@ -1,0 +1,78 @@
+diff --git a/GLideN64/src/convert.cpp b/GLideN64/src/convert.cpp
+index 137c33d..8dd67b4 100644
+--- a/GLideN64/src/convert.cpp
++++ b/GLideN64/src/convert.cpp
+@@ -1,5 +1,10 @@
+ #include "convert.h"
+ 
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++#include <stdint.h>
++#include <wasm_simd128.h>
++#endif
++
+ const volatile unsigned char Five2Eight[32] =
+ {
+ 	  0, // 00000 = 00000000
+@@ -120,6 +125,34 @@ void UnswapCopyWrap(const u8 *src, u32 srcIdx, u8 *dest, u32 destIdx, u32 destMa
+ 
+ 	// copy dwords
+ 	int numDWords = numBytes >> 2;
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++   /* Vectorize only a contiguous, non-overlapping span. Keep scalar wrapping. */
++   if (numDWords >= 8 && (destMask & (destMask + 1u)) == 0) {
++      const u32 offset = destIdx & destMask;
++      const u32 remaining = destMask - offset;
++      if (remaining >= 31u) {
++         const u32 maxBlocks = 1u + ((remaining - 15u) >> 4);
++         u32 blocks = (u32)numDWords >> 2;
++         if (blocks > maxBlocks)
++            blocks = maxBlocks;
++
++         const u32 bytes = blocks << 4;
++         const uintptr_t from = (uintptr_t)(src + srcIdx);
++         const uintptr_t to = (uintptr_t)(dest + offset);
++         const uintptr_t distance = from > to ? from - to : to - from;
++         if (distance >= bytes && bytes - 1u <= UINT32_MAX - srcIdx) {
++            for (u32 i = 0; i < bytes; i += 16u) {
++               const v128_t in = wasm_v128_load(src + srcIdx + i);
++               wasm_v128_store(dest + offset + i, wasm_i8x16_shuffle(in, in,
++                  3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12));
++            }
++            srcIdx += bytes;
++            destIdx += bytes;
++            numDWords -= (int)(bytes >> 2);
++         }
++      }
++   }
++#endif
+ 	while (numDWords--) {
+ 		dest[(destIdx + 3) & destMask] = src[srcIdx++];
+ 		dest[(destIdx + 2) & destMask] = src[srcIdx++];
+@@ -143,6 +176,27 @@ void UnswapCopyWrap(const u8 *src, u32 srcIdx, u8 *dest, u32 destIdx, u32 destMa
+ void DWordInterleaveWrap(u32 *src, u32 srcIdx, u32 srcMask, u32 numQWords)
+ {
+ 	u32 p0, idx0, idx1;
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++   /* Swap two pairs per vector without crossing the masked word boundary. */
++   if (numQWords >= 4u && (srcMask & (srcMask + 1u)) == 0) {
++      const u32 offset = srcIdx & srcMask;
++      const u32 remaining = srcMask - offset;
++      if (remaining >= 7u) {
++         const u32 maxBlocks = 1u + ((remaining - 3u) >> 2);
++         u32 blocks = numQWords >> 1;
++         if (blocks > maxBlocks)
++            blocks = maxBlocks;
++
++         const u32 words = blocks << 2;
++         for (u32 i = 0; i < words; i += 4u) {
++            const v128_t in = wasm_v128_load(src + offset + i);
++            wasm_v128_store(src + offset + i, wasm_i32x4_shuffle(in, in, 1, 0, 3, 2));
++         }
++         srcIdx += words;
++         numQWords -= words >> 1;
++      }
++   }
++#endif
+ 	while (numQWords--)	{
+ 		idx0 = srcIdx++ & srcMask;
+ 		idx1 = srcIdx++ & srcMask;
