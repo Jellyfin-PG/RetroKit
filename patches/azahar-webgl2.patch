@@ -47,6 +47,54 @@ index 5f632a5..3424542 100644
          LOG_CRITICAL(Debug, "Unreachable code!\n" __VA_ARGS__);                                    \
          Common::Log::Stop();                                                                       \
          Crash();                                                                                   \
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index 41ad049..8853247 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -4,6 +4,9 @@
+ 
+ #include <array>
+ #include <cstring>
++#ifdef __EMSCRIPTEN__
++#include <cstdio>
++#endif
+ #include <boost/serialization/array.hpp>
+ #include <boost/serialization/binary_object.hpp>
+ #include "audio_core/dsp_interface.h"
+@@ -747,6 +750,33 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
+             for (auto& page_table : impl->page_table_list) {
+                 PageType& page_type = page_table->attributes[vaddr >> CITRA_PAGE_BITS];
+ 
++#ifdef __EMSCRIPTEN__
++                // The marker is shared, but each process has its own mapping. A table
++                // may already have the requested state. Reconcile only that table
++                // and continue updating the other processes and virtual aliases.
++                const PageType target = cached ? PageType::RasterizerCachedMemory : PageType::Memory;
++                if (page_type == target) [[unlikely]] {
++                    const u32 page = vaddr >> CITRA_PAGE_BITS;
++                    auto& pointers = page_table->pointers;
++                    const bool has_pointer = static_cast<u8*>(pointers[page]) != nullptr;
++                    static thread_local unsigned reports = 0;
++                    if (reports < 4) {
++                        ++reports;
++                        std::fprintf(stderr,
++                                     "[Azahar cache] already %s paddr=0x%08x vaddr=0x%08x "
++                                     "pointer=%d\n",
++                                     cached ? "cached" : "uncached", static_cast<unsigned>(paddr),
++                                     static_cast<unsigned>(vaddr), static_cast<int>(has_pointer));
++                    }
++                    if (cached && has_pointer) {
++                        pointers[page] = nullptr;
++                    } else if (!cached && !has_pointer) {
++                        pointers[page] = GetPointerForRasterizerCache(vaddr & ~CITRA_PAGE_MASK);
++                    }
++                    continue;
++                }
++#endif
++
+                 if (cached) {
+                     // Switch page type to cached if now cached
+                     switch (page_type) {
 diff --git a/src/video_core/custom_textures/custom_tex_manager.cpp b/src/video_core/custom_textures/custom_tex_manager.cpp
 index 58e5fe9..6ecdb04 100644
 --- a/src/video_core/custom_textures/custom_tex_manager.cpp
