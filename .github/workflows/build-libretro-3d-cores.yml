@@ -90,6 +90,10 @@ jobs:
               CORE_REF=917b47be676d1b34e2a8dd6409188a52e2fb7265
               CORE_PATCH=parallel-n64-wasm-texture-simd.patch
               ;;
+            ppsspp)
+              CORE_REF=fa917ebd212e083912d742c830eecb242b6a98ae
+              CORE_PATCH=ppsspp-wasm-texture-decode.patch
+              ;;
           esac
           if [ -n "$CORE_REF" ]; then
             git init -q core-src
@@ -97,8 +101,8 @@ jobs:
             git -C core-src fetch --depth 1 origin "$CORE_REF"
             git -C core-src checkout -q --detach FETCH_HEAD
             test "$(git -C core-src rev-parse HEAD)" = "$CORE_REF"
-            # The pinned N64 revisions don't need recursive submodules for WASM.
-            # Mupen has an unregistered lightning/gnulib gitlink outside that build.
+            # PPSSPP's build script initializes its submodules.
+            # Do not do that here: Mupen has an unused, unregistered gnulib gitlink.
             patch_path="${{ github.workspace }}/patches/$CORE_PATCH"
             if [ ! -f "$patch_path" ]; then
               echo "Missing required N64 patch: patches/$CORE_PATCH" >&2
@@ -106,7 +110,9 @@ jobs:
             fi
             git -C core-src apply --check "$patch_path"
             git -C core-src apply "$patch_path"
-            core_perf_args+=(HAVE_LTCG=1 AR=emar)
+            if [ "${{ matrix.name }}" != "ppsspp" ]; then
+              core_perf_args+=(HAVE_LTCG=1 AR=emar)
+            fi
           else
             git clone --depth 1 --recursive "$CORE_REPO" core-src
           fi
@@ -152,7 +158,7 @@ jobs:
           echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
           link_perf_args=()
           case "${{ matrix.name }}" in
-            mupen64plus_next|parallel_n64) link_perf_args+=(LTO=1) ;;
+            mupen64plus_next|parallel_n64|ppsspp) link_perf_args+=(LTO=1) ;;
           esac
           emmake make -f Makefile.emscripten \
             LD=em++ \

@@ -1,0 +1,553 @@
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.cpp b/Common/GPU/OpenGL/GLQueueRunner.cpp
+index 1ab32af..69f3eb9 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -88,6 +88,10 @@ void GLQueueRunner::DestroyDeviceObjects() {
+ 	delete[] readbackBuffer_;
+ 	readbackBuffer_ = nullptr;
+ 	readbackBufferSize_ = 0;
++#if defined(__EMSCRIPTEN__)
++	InvalidateReadback();
++	uploadPool_.Clear();
++#endif
+ 	CHECK_GL_ERROR_IF_DEBUG();
+ }
+ 
+@@ -109,7 +113,24 @@ static std::string GetInfoLog(GLuint name, Getiv getiv, GetLog getLog) {
+ 	return infoLog;
+ }
+ 
++void GLQueueRunner::ReleaseTextureImageData(const GLRInitStep &step) {
++#if defined(__EMSCRIPTEN__)
++	if (step.texture_image.allocType == GLRAllocType::WASM_UPLOAD_POOL) {
++		uploadPool_.Release(step.texture_image.data, step.texture_image.uploadCapacity);
++		return;
++	}
++#endif
++	if (step.texture_image.allocType == GLRAllocType::ALIGNED)
++		FreeAlignedMemory(step.texture_image.data);
++	else if (step.texture_image.allocType == GLRAllocType::NEW)
++		delete[] step.texture_image.data;
++}
++
+ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLCalls) {
++#if defined(__EMSCRIPTEN__)
++	if (skipGLCalls || steps.size())
++		InvalidateReadback();
++#endif
+ 	if (skipGLCalls) {
+ 		// Some bookkeeping still needs to be done.
+ 		for (size_t i = 0; i < steps.size(); i++) {
+@@ -123,11 +144,7 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 			}
+ 			case GLRInitStepType::TEXTURE_IMAGE:
+ 			{
+-				if (step.texture_image.allocType == GLRAllocType::ALIGNED) {
+-					FreeAlignedMemory(step.texture_image.data);
+-				} else if (step.texture_image.allocType == GLRAllocType::NEW) {
+-					delete[] step.texture_image.data;
+-				}
++				ReleaseTextureImageData(step);
+ 				break;
+ 			}
+ 			case GLRInitStepType::CREATE_PROGRAM:
+@@ -380,11 +397,7 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 					format, type, step.texture_image.data);
+ 			}
+ 			allocatedTextures = true;
+-			if (step.texture_image.allocType == GLRAllocType::ALIGNED) {
+-				FreeAlignedMemory(step.texture_image.data);
+-			} else if (step.texture_image.allocType == GLRAllocType::NEW) {
+-				delete[] step.texture_image.data;
+-			}
++			ReleaseTextureImageData(step);
+ 			CHECK_GL_ERROR_IF_DEBUG();
+ 			tex->wrapS = GL_CLAMP_TO_EDGE;
+ 			tex->wrapT = GL_CLAMP_TO_EDGE;
+@@ -681,6 +694,13 @@ void GLQueueRunner::RunSteps(const std::vector<GLRStep *> &steps, GLFrameData &f
+ 	for (size_t i = 0; i < steps.size(); i++) {
+ 		GLRStep &step = *steps[i];
+ 
++#if defined(__EMSCRIPTEN__)
++		// Rendering, copies, blits and image reads can change the framebuffer or
++		// overwrite the one shared CPU readback buffer.
++		if (step.stepType != GLRStepType::READBACK)
++			InvalidateReadback();
++#endif
++
+ #if !defined(USING_GLES2)
+ 		if (useDebugGroups_)
+ 			glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, (GLuint)i + 10000, -1, step.tag);
+@@ -1543,6 +1563,20 @@ void GLQueueRunner::PerformReadback(const GLRStep &pass) {
+ 
+ 	GLRect2D rect = pass.readback.srcRect;
+ 
++#if defined(__EMSCRIPTEN__)
++	// Only reuse valid color reads from this renderer's offscreen targets.
++	// A default framebuffer may be written by the frontend or discarded.
++	const bool cacheable = fb && fb->handle && pass.readback.aspectMask == GL_COLOR_BUFFER_BIT &&
++		rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0 &&
++		(int64_t)rect.x + rect.w <= fb->width && (int64_t)rect.y + rect.h <= fb->height;
++	if (cacheable && exactReadback_.Matches(fb, fb->handle, rect.x, rect.y, rect.w, rect.h)) {
++		if (!gl_extensions.IsGLES || gl_extensions.GLES3)
++			glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++		return;
++	}
++	InvalidateReadback();
++#endif
++
+ 	int readbackSize = srcAlignment * rect.w * rect.h;
+ 	if (readbackSize > readbackBufferSize_) {
+ 		delete[] readbackBuffer_;
+@@ -1551,9 +1585,18 @@ void GLQueueRunner::PerformReadback(const GLRStep &pass) {
+ 	}
+ 
+ 	glReadPixels(rect.x, rect.y, rect.w, rect.h, format, type, readbackBuffer_);
+-	#ifdef DEBUG_READ_PIXELS
++#if defined(__EMSCRIPTEN__)
++	if (cacheable) {
++		const GLenum result = glGetError();
++		if (result == GL_NO_ERROR)
++			exactReadback_.Set(fb, fb->handle, rect.x, rect.y, rect.w, rect.h);
++#ifdef DEBUG_READ_PIXELS
++		LogReadPixelsError(result);
++#endif
++	}
++#elif defined(DEBUG_READ_PIXELS)
+ 	LogReadPixelsError(glGetError());
+-	#endif
++#endif
+ 	if (!gl_extensions.IsGLES || gl_extensions.GLES3) {
+ 		glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+ 	}
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.h b/Common/GPU/OpenGL/GLQueueRunner.h
+index 6c36f24..c150024 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.h
++++ b/Common/GPU/OpenGL/GLQueueRunner.h
+@@ -6,6 +6,9 @@
+ #include <unordered_map>
+ 
+ #include "Common/GPU/OpenGL/GLCommon.h"
++#if defined(__EMSCRIPTEN__)
++#include "Common/GPU/OpenGL/GLWasmTransferCache.h"
++#endif
+ #include "Common/GPU/OpenGL/GLFrameData.h"
+ #include "Common/GPU/OpenGL/GLProfiler.h"
+ #include "Common/GPU/DataFormat.h"
+@@ -30,6 +33,7 @@ enum class GLRAllocType : uint8_t {
+ 	NONE,
+ 	NEW,
+ 	ALIGNED,
++	WASM_UPLOAD_POOL,
+ };
+ 
+ class GLRShader;
+@@ -264,7 +268,10 @@ struct GLRInitStep {
+ 			uint16_t depth;
+ 			GLRAllocType allocType;
+ 			bool linearFilter;
+-			uint8_t *data;  // owned, delete[]-d
++#if defined(__EMSCRIPTEN__)
++			size_t uploadCapacity;
++#endif
++			uint8_t *data;  // owned
+ 		} texture_image;
+ 		struct {
+ 			GLRTexture *texture;
+@@ -353,6 +360,11 @@ class GLQueueRunner {
+ 		caps_ = caps;
+ 	}
+ 
++#if defined(__EMSCRIPTEN__)
++	uint8_t *AcquireTextureUpload(size_t size, size_t &capacity) { return uploadPool_.Acquire(size, capacity); }
++	void InvalidateReadback() { exactReadback_.Clear(); }
++#endif
++
+ 	void RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLCalls);
+ 
+ 	void RunSteps(const std::vector<GLRStep *> &steps, GLFrameData &frameData, bool skipGLCalls, bool keepSteps, bool useVR);
+@@ -375,6 +387,7 @@ class GLQueueRunner {
+ 
+ private:
+ 	void InitCreateFramebuffer(const GLRInitStep &step);
++	void ReleaseTextureImageData(const GLRInitStep &step);
+ 
+ 	void PerformBindFramebufferAsRenderTarget(const GLRStep &pass);
+ 	void PerformRenderPass(const GLRStep &pass, bool first, bool last, GLQueueProfileContext &profile);
+@@ -406,6 +419,10 @@ class GLQueueRunner {
+ 	uint8_t *readbackBuffer_ = nullptr;
+ 	int readbackBufferSize_ = 0;
+ 	uint32_t readbackAspectMask_ = 0;
++#if defined(__EMSCRIPTEN__)
++	GLUploadBufferPool uploadPool_;
++	GLExactReadbackKey exactReadback_;
++#endif
+ 
+ 	float maxAnisotropyLevel_ = 0.0f;
+ 
+diff --git a/Common/GPU/OpenGL/GLRenderManager.cpp b/Common/GPU/OpenGL/GLRenderManager.cpp
+index 14dd54e..4cd7d99 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.cpp
++++ b/Common/GPU/OpenGL/GLRenderManager.cpp
+@@ -435,6 +435,14 @@ bool GLRenderManager::Run(GLRRenderThreadTask &task) {
+ 
+ 	GLFrameData &frameData = frameData_[task.frame];
+ 
++#if defined(__EMSCRIPTEN__)
++	// Only cache consecutive synchronous reads. Never keep pixels over submit,
++	// present, or a pending object deletion (handles can be recycled).
++	if (task.runType != GLRRunType::SYNC || skipGLCalls_ ||
++		(!frameData.hasBegun && !frameData.deleter_prev.IsEmpty()))
++		queueRunner_.InvalidateReadback();
++#endif
++
+ 	if (task.runType == GLRRunType::PRESENT) {
+ 		bool swapRequest = false;
+ 		if (!frameData.skipSwap) {
+diff --git a/Common/GPU/OpenGL/GLRenderManager.h b/Common/GPU/OpenGL/GLRenderManager.h
+index ca3d038..c366cfd 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.h
++++ b/Common/GPU/OpenGL/GLRenderManager.h
+@@ -419,8 +419,12 @@ class GLRenderManager {
+ 		step.buffer_subdata.deleteData = deleteData;
+ 	}
+ 
+-	// Takes ownership over the data pointer and delete[]-s it.
+-	void TextureImage(GLRTexture *texture, int level, int width, int height, int depth, Draw::DataFormat format, uint8_t *data, GLRAllocType allocType = GLRAllocType::NEW, bool linearFilter = false) {
++#if defined(__EMSCRIPTEN__)
++	uint8_t *AcquireTextureUpload(size_t size, size_t &capacity) { return queueRunner_.AcquireTextureUpload(size, capacity); }
++#endif
++
++	// Takes ownership over the data pointer.
++	void TextureImage(GLRTexture *texture, int level, int width, int height, int depth, Draw::DataFormat format, uint8_t *data, GLRAllocType allocType = GLRAllocType::NEW, bool linearFilter = false, size_t uploadCapacity = 0) {
+ 		GLRInitStep &step = initSteps_.push_uninitialized();
+ 		step.stepType = GLRInitStepType::TEXTURE_IMAGE;
+ 		step.texture_image.texture = texture;
+@@ -432,6 +436,11 @@ class GLRenderManager {
+ 		step.texture_image.depth = depth;
+ 		step.texture_image.allocType = allocType;
+ 		step.texture_image.linearFilter = linearFilter;
++#if defined(__EMSCRIPTEN__)
++		step.texture_image.uploadCapacity = uploadCapacity;
++#else
++		(void)uploadCapacity;
++#endif
+ 	}
+ 
+ 	void TextureSubImage(int slot, GLRTexture *texture, int level, int x, int y, int width, int height, Draw::DataFormat format, uint8_t *data, GLRAllocType allocType = GLRAllocType::NEW) {
+diff --git a/GPU/Common/TextureCacheCommon.cpp b/GPU/Common/TextureCacheCommon.cpp
+index a5216d5..0eeab03 100644
+--- a/GPU/Common/TextureCacheCommon.cpp
++++ b/GPU/Common/TextureCacheCommon.cpp
+@@ -38,6 +38,7 @@
+ #include "GPU/Common/FramebufferManagerCommon.h"
+ #include "GPU/Common/TextureCacheCommon.h"
+ #include "GPU/Common/TextureDecoder.h"
++#include "GPU/Common/TextureDecode16Wasm.h"
+ #include "GPU/Common/GPUStateUtils.h"
+ #include "GPU/ge_constants.h"
+ #include "GPU/Debugger/Record.h"
+@@ -1926,6 +1927,14 @@ CheckAlphaResult TextureCacheCommon::DecodeTextureLevel(u8 *out, int outPitch, G
+ 		if (!swizzled) {
+ 			// Just a simple copy, we swizzle the color format.
+ 			fullAlphaMask = TfmtRawToFullAlpha(format);
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++			if ((expandTo32bit || reverseColors) &&
++				TextureDecode16Wasm::TryDecode(out, outPitch, texptr, bufw * 2, w, h, format, expandTo32bit, &alphaSum)) {
++				if (format == GE_TFMT_5650)
++					return CHECKALPHA_FULL;
++				break;
++			}
++#endif
+ 			if (expandTo32bit) {
+ 				// This is OK even if reverseColors is on, because it expands to the 8888 format which is the same in reverse mode.
+ 				for (int y = 0; y < h; ++y) {
+@@ -1957,6 +1966,14 @@ CheckAlphaResult TextureCacheCommon::DecodeTextureLevel(u8 *out, int outPitch, G
+ 			const u8 *unswizzled = (u8 *)tmpTexBuf32_.data();
+ 
+ 			fullAlphaMask = TfmtRawToFullAlpha(format);
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++			if ((expandTo32bit || reverseColors) &&
++				TextureDecode16Wasm::TryDecode(out, outPitch, unswizzled, bufw * 2, w, h, format, expandTo32bit, &alphaSum)) {
++				if (format == GE_TFMT_5650)
++					return CHECKALPHA_FULL;
++				break;
++			}
++#endif
+ 			if (expandTo32bit) {
+ 				// This is OK even if reverseColors is on, because it expands to the 8888 format which is the same in reverse mode.
+ 				// Just check the swizzled input's alpha to reuse code. TODO: make a specialized ConvertFormatToRGBA8888 that checks as we go.
+diff --git a/GPU/GLES/TextureCacheGLES.cpp b/GPU/GLES/TextureCacheGLES.cpp
+index 8ca5ca6..743805d 100644
+--- a/GPU/GLES/TextureCacheGLES.cpp
++++ b/GPU/GLES/TextureCacheGLES.cpp
+@@ -309,7 +309,14 @@ void TextureCacheGLES::BuildTexture(TexCacheEntry *const entry) {
+ 				dataSize = stride * mipHeight;
+ 			}
+ 
++			size_t uploadCapacity = 0;
++			GLRAllocType allocType = GLRAllocType::ALIGNED;
++#if defined(__EMSCRIPTEN__)
++			data = render_->AcquireTextureUpload(dataSize, uploadCapacity);
++			allocType = GLRAllocType::WASM_UPLOAD_POOL;
++#else
+ 			data = (u8 *)AllocateAlignedMemory(dataSize, 16);
++#endif
+ 			_assert_msg_(data != nullptr, "Failed to allocate aligned memory for texture level %d: %d bytes (%dx%d)", i, (int)dataSize, mipWidth, mipHeight);
+ 
+ 			if (!data) {
+@@ -320,7 +327,7 @@ void TextureCacheGLES::BuildTexture(TexCacheEntry *const entry) {
+ 			LoadTextureLevel(*entry, data, dataSize, stride, plan, srcLevel, dstFmt, TexDecodeFlags::REVERSE_COLORS);
+ 
+ 			// NOTE: TextureImage takes ownership of data, so we don't free it afterwards.
+-			render_->TextureImage(entry->textureName, i, mipWidth, mipHeight, 1, dstFmt, data, GLRAllocType::ALIGNED);
++			render_->TextureImage(entry->textureName, i, mipWidth, mipHeight, 1, dstFmt, data, allocType, false, uploadCapacity);
+ 		}
+ 
+ 		bool genMips = plan.levelsToCreate > plan.levelsToLoad;
+diff --git a/libretro/Makefile b/libretro/Makefile
+index 57fa8f3..4557255 100644
+--- a/libretro/Makefile
++++ b/libretro/Makefile
+@@ -304,7 +304,7 @@ else ifeq ($(platform), emscripten)
+ 	GLES = 1
+ 	TARGET := $(TARGET_NAME)_libretro_emscripten.bc
+ 	PLATCFLAGS += -msimd128 -msse3 -mssse3 -msse4.1 -pthread -D__EMSCRIPTEN__ -DNO_MMAP
+-	PLATCFLAGS += -O3
++	PLATCFLAGS += -O3 -flto
+ 	PLATFORM_EXT = emscripten
+ 	STATIC_LINKING = 1
+ 
+@@ -478,6 +478,15 @@ endif
+ 
+ all: $(TARGET)
+ 
++ifeq ($(platform), emscripten)
++# Bundle PPSSPP's path I/O under private names: its stat callbacks and 32-bit
++# path_get_size belong together and must not collide with RetroArch's version.
++PPSSPP_WASM_PATH_NAMES := path_vfs_init path_stat path_is_directory path_is_character_special path_is_valid path_mkdir path_get_size
++PPSSPP_WASM_PATH_FLAGS := $(foreach sym,$(PPSSPP_WASM_PATH_NAMES),-D$(sym)=ppsspp_wasm_$(sym))
++$(COMMONDIR)/File/FileUtil.o: private CXXFLAGS += $(PPSSPP_WASM_PATH_FLAGS)
++$(LIBRETROCOMMONDIR)/file/file_path_io.o $(LIBRETROCOMMONDIR)/streams/file_stream.o: private CFLAGS += $(PPSSPP_WASM_PATH_FLAGS)
++endif
++
+ %.o: %.S
+ 	$(AS) $(CFLAGS) -c $(OBJOUT)$@ $<
+ 
+diff --git a/GPU/Common/TextureDecode16Wasm.h b/GPU/Common/TextureDecode16Wasm.h
+new file mode 100644
+index 0000000..c834d89
+--- /dev/null
++++ b/GPU/Common/TextureDecode16Wasm.h
+@@ -0,0 +1,105 @@
++// Copyright (c) 2026- PPSSPP Project.
++// Licensed under GPL-2.0-or-later, see LICENSE.TXT.
++#pragma once
++
++#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
++
++#include <wasm_simd128.h>
++#include "Common/Data/Convert/ColorConv.h"
++#include "GPU/ge_constants.h"
++
++namespace TextureDecode16Wasm {
++
++template <GETextureFormat format>
++static inline v128_t Reorder(v128_t c) {
++	if constexpr (format == GE_TFMT_4444) {
++		return wasm_v128_or(wasm_v128_or(wasm_u16x8_shr(c, 12), wasm_i16x8_shl(c, 12)),
++			wasm_v128_or(wasm_v128_and(wasm_u16x8_shr(c, 4), wasm_i16x8_splat(0x00F0)),
++				wasm_i16x8_shl(wasm_v128_and(c, wasm_i16x8_splat(0x00F0)), 4)));
++	} else if constexpr (format == GE_TFMT_5551) {
++		return wasm_v128_or(wasm_v128_or(wasm_u16x8_shr(c, 15), wasm_i16x8_shl(c, 11)),
++			wasm_v128_or(wasm_v128_and(wasm_u16x8_shr(c, 9), wasm_i16x8_splat(0x003E)),
++				wasm_v128_and(wasm_i16x8_shl(c, 1), wasm_i16x8_splat(0x07C0))));
++	} else {
++		return wasm_v128_or(wasm_v128_or(wasm_u16x8_shr(c, 11), wasm_i16x8_shl(c, 11)),
++			wasm_v128_and(c, wasm_i16x8_splat(0x07E0)));
++	}
++}
++
++template <int shift, int bits>
++static inline v128_t ExpandChannel(v128_t c) {
++	v128_t value = wasm_v128_and(wasm_u16x8_shr(c, shift), wasm_i16x8_splat((1 << bits) - 1));
++	return wasm_v128_or(wasm_i16x8_shl(value, 8 - bits), wasm_u16x8_shr(value, bits * 2 - 8));
++}
++
++template <GETextureFormat format>
++static inline void Expand(u8 *dst, v128_t c) {
++	constexpr bool is4444 = format == GE_TFMT_4444;
++	constexpr bool is565 = format == GE_TFMT_5650;
++	const v128_t r = ExpandChannel<0, is4444 ? 4 : 5>(c);
++	const v128_t g = ExpandChannel<is4444 ? 4 : 5, is4444 ? 4 : is565 ? 6 : 5>(c);
++	const v128_t b = ExpandChannel<is4444 ? 8 : is565 ? 11 : 10, is4444 ? 4 : 5>(c);
++	const v128_t a = is4444 ? ExpandChannel<12, 4>(c) :
++		is565 ? wasm_i16x8_splat(255) : wasm_u16x8_shr(wasm_i16x8_shr(c, 15), 8);
++	const v128_t rg = wasm_v128_or(r, wasm_i16x8_shl(g, 8));
++	const v128_t ba = wasm_v128_or(b, wasm_i16x8_shl(a, 8));
++	wasm_v128_store(dst, wasm_i16x8_shuffle(rg, ba, 0, 8, 1, 9, 2, 10, 3, 11));
++	wasm_v128_store(dst + 16, wasm_i16x8_shuffle(rg, ba, 4, 12, 5, 13, 6, 14, 7, 15));
++}
++
++template <GETextureFormat format, bool expand>
++static void Decode(u8 *dst, int dstPitch, const u8 *src, int srcPitch, int w, int h, u32 *alphaSum) {
++	v128_t wideMask = wasm_i16x8_splat(-1);
++	const int pixelSize = expand ? 4 : 2;
++	for (int y = 0; y < h; ++y) {
++		const u8 *row = src + (size_t)y * srcPitch;
++		u8 *out = dst + (size_t)y * dstPitch;
++		for (int x = 0; x < w; x += 8) {
++			const v128_t c = wasm_v128_load(row + (size_t)x * 2);
++			wideMask = wasm_v128_and(wideMask, c);
++			if constexpr (expand)
++				Expand<format>(out + (size_t)x * pixelSize, c);
++			else
++				wasm_v128_store(out + (size_t)x * pixelSize, Reorder<format>(c));
++		}
++	}
++	wideMask = wasm_v128_and(wideMask, wasm_i16x8_shuffle(wideMask, wideMask, 4, 5, 6, 7, 0, 1, 2, 3));
++	wideMask = wasm_v128_and(wideMask, wasm_i16x8_shuffle(wideMask, wideMask, 2, 3, 0, 1, 6, 7, 4, 5));
++	wideMask = wasm_v128_and(wideMask, wasm_i16x8_shuffle(wideMask, wideMask, 1, 0, 3, 2, 5, 4, 7, 6));
++	*alphaSum &= wasm_u16x8_extract_lane(wideMask, 0);
++}
++
++// Keep the existing path for tiny, partial, overlapping or unusual layouts.
++inline bool TryDecode(u8 *dst, int dstPitch, const u8 *src, int srcPitch, int w, int h,
++		GETextureFormat format, bool expand, u32 *alphaSum) {
++	if (w < 8 || (w & 7) || h < 1 || srcPitch < (int64_t)w * 2 || dstPitch < (int64_t)w * (expand ? 4 : 2))
++		return false;
++
++	const uint64_t srcStart = (uintptr_t)src;
++	const uint64_t dstStart = (uintptr_t)dst;
++	const uint64_t srcEnd = srcStart + (uint64_t)(h - 1) * srcPitch + (uint64_t)w * 2;
++	const uint64_t dstEnd = dstStart + (uint64_t)(h - 1) * dstPitch + (uint64_t)w * (expand ? 4 : 2);
++	if (srcStart < dstEnd && dstStart < srcEnd)
++		return false;
++
++	switch (format) {
++	case GE_TFMT_4444:
++		expand ? Decode<GE_TFMT_4444, true>(dst, dstPitch, src, srcPitch, w, h, alphaSum)
++		       : Decode<GE_TFMT_4444, false>(dst, dstPitch, src, srcPitch, w, h, alphaSum);
++		return true;
++	case GE_TFMT_5551:
++		expand ? Decode<GE_TFMT_5551, true>(dst, dstPitch, src, srcPitch, w, h, alphaSum)
++		       : Decode<GE_TFMT_5551, false>(dst, dstPitch, src, srcPitch, w, h, alphaSum);
++		return true;
++	case GE_TFMT_5650:
++		expand ? Decode<GE_TFMT_5650, true>(dst, dstPitch, src, srcPitch, w, h, alphaSum)
++		       : Decode<GE_TFMT_5650, false>(dst, dstPitch, src, srcPitch, w, h, alphaSum);
++		return true;
++	default:
++		return false;
++	}
++}
++
++} // namespace TextureDecode16Wasm
++
++#endif
+diff --git a/Common/GPU/OpenGL/GLWasmTransferCache.h b/Common/GPU/OpenGL/GLWasmTransferCache.h
+new file mode 100644
+index 0000000..92959bc
+--- /dev/null
++++ b/Common/GPU/OpenGL/GLWasmTransferCache.h
+@@ -0,0 +1,100 @@
++// Licensed under GPL-2.0-or-later, see LICENSE.TXT.
++#pragma once
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <mutex>
++#include "Common/MemoryUtil.h"
++
++// CPU staging memory only. An acquire removes the slot; only the render thread
++// may return a queued buffer, after WebGL has consumed it or the upload is dropped.
++class GLUploadBufferPool {
++public:
++	~GLUploadBufferPool() { Clear(); }
++
++	uint8_t *Acquire(size_t size, size_t &capacity) {
++		capacity = size;
++		if (size == 0 || size > MaxCapacity)
++			return static_cast<uint8_t *>(AllocateAlignedMemory(size, 16));
++
++		capacity = 4096;
++		while (capacity < size)
++			capacity *= 2;
++		{
++			std::lock_guard<std::mutex> guard(mutex_);
++			for (auto &slot : slots_) {
++				if (slot.data && slot.capacity == capacity) {
++					uint8_t *result = slot.data;
++					slot = {};
++					return result;
++				}
++			}
++		}
++		auto *data = static_cast<uint8_t *>(AllocateAlignedMemory(capacity, 16));
++		if (!data && size != capacity) {
++			capacity = 0;  // Exact-size fallback is not a reusable bucket.
++			data = static_cast<uint8_t *>(AllocateAlignedMemory(size, 16));
++		}
++		return data;
++	}
++
++	void Release(uint8_t *data, size_t capacity) {
++		if (!data)
++			return;
++		if (capacity != 0 && capacity <= MaxCapacity) {
++			std::lock_guard<std::mutex> guard(mutex_);
++			for (auto &slot : slots_) {
++				if (!slot.data) {
++					slot = {data, capacity};
++					return;
++				}
++			}
++		}
++		FreeAlignedMemory(data);
++	}
++
++	void Clear() {
++		std::lock_guard<std::mutex> guard(mutex_);
++		for (auto &slot : slots_) {
++			if (slot.data) {
++				FreeAlignedMemory(slot.data);
++				slot = {};
++			}
++		}
++	}
++
++private:
++	struct Slot {
++		uint8_t *data = nullptr;
++		size_t capacity = 0;
++	};
++
++	static constexpr size_t MaxCapacity = 1024 * 1024;
++	std::mutex mutex_;
++	std::array<Slot, 4> slots_{};  // At most 4 MiB retained per renderer.
++};
++
++// The bytes themselves remain in GLQueueRunner's existing readback buffer.
++class GLExactReadbackKey {
++public:
++	bool Matches(const void *fb, uint32_t handle, int x, int y, int w, int h) const {
++		return fb && fb_ == fb && handle_ == handle && x_ == x && y_ == y && w_ == w && h_ == h;
++	}
++
++	void Set(const void *fb, uint32_t handle, int x, int y, int w, int h) {
++		fb_ = fb;
++		handle_ = handle;
++		x_ = x;
++		y_ = y;
++		w_ = w;
++		h_ = h;
++	}
++
++	void Clear() { fb_ = nullptr; }
++
++private:
++	const void *fb_ = nullptr;
++	uint32_t handle_ = 0;
++	int x_ = 0, y_ = 0, w_ = 0, h_ = 0;
++};
