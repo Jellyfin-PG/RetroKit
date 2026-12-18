@@ -1,0 +1,440 @@
+--- a/Source/BasicBlock.cpp
++++ b/Source/BasicBlock.cpp
+@@ -3,6 +3,11 @@
+ #include "offsetof_def.h"
+ #include "MipsJitter.h"
+ #include "Jitter_CodeGenFactory.h"
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE)
++#include <emscripten.h>
++#include <cstring>
++#include "xxhash.h"
++#endif
+ 
+ // PS2WEB(F3): JIT compile-cost instrumentation (shared across pthreads via linear memory).
+ #include <atomic>
+@@ -350,6 +355,120 @@
+ 	CompileEpilog(jitter, loopsOnItself);
+ }
+ 
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE)
++// Keep the first experiment restricted to integer, non-trapping register
++// instructions and direct non-likely branches. In particular the first
++// slice cannot write or schedule DMA into the second slice's source.
++static bool RetroKitPairRegisterOp(uint32 opcode)
++{
++	const auto op = opcode >> 26;
++	if(op == 0)
++	{
++		switch(opcode & 0x3F)
++		{
++		case 0x00: case 0x02: case 0x03: case 0x04: case 0x06: case 0x07:
++		case 0x0A: case 0x0B: case 0x21: case 0x23: case 0x24: case 0x25:
++		case 0x26: case 0x27: case 0x2A: case 0x2B: case 0x2D: case 0x2F:
++		case 0x38: case 0x3A: case 0x3B: case 0x3C: case 0x3E: case 0x3F:
++			return true;
++		default:
++			return false;
++		}
++	}
++	return (op >= 0x09 && op <= 0x0F) || op == 0x19;
++}
++
++bool CBasicBlock::IsEePairSliceEligible() const
++{
++	constexpr uint32 ramLimit = 0x02000000;
++	if(m_category != BLOCK_CATEGORY_PS2_EE || IsEmpty() || m_end >= ramLimit ||
++	   m_begin >= ramLimit || (m_begin & 3) != 0 || (m_end & 3) != 0 ||
++	   (m_end - m_begin) > 44 || m_blockCompileHints != 0)
++	{
++		return false;
++	}
++#ifdef DEBUGGER_INCLUDED
++	if(HasBreakpoint()) return false;
++#endif
++	for(uint32 address = m_begin; address <= m_end; address += 4)
++	{
++		const auto opcode = m_context.m_pMemoryMap->GetInstruction(address);
++		if(RetroKitPairRegisterOp(opcode)) continue;
++		const auto op = opcode >> 26;
++		const auto rt = (opcode >> 16) & 0x1F;
++		const bool direct = op == 0x02 || (op >= 0x04 && op <= 0x07) ||
++		                    (op == 0x01 && (rt == 0 || rt == 1));
++		if(!direct || address + 4 != m_end ||
++		   m_context.m_pArch->IsInstructionBranch(&m_context, address, opcode) != MIPS_BRANCH_NORMAL ||
++		   m_context.m_pArch->GetInstructionEffectiveAddress(&m_context, address, opcode) == m_begin)
++		{
++			return false;
++		}
++	}
++	return true;
++}
++
++void CBasicBlock::EmitEePairSlice(CMipsJitter* jitter)
++{
++	m_context.m_pArch->SetCompileHints(m_blockCompileHints);
++	CompileProlog(jitter);
++	for(uint32 address = m_begin; address <= m_end; address += 4)
++	{
++		m_context.m_pArch->CompileInstruction(address, jitter, &m_context, address - m_begin);
++		assert(jitter->IsStackEmpty());
++	}
++	// No top-level labels inside the second slice; do keep the original
++	// per-block epilog, including its own cycle charge and side effects.
++	CompileEpilog(jitter, false);
++}
++
++EM_JS(bool, RetroKitValidatePairModule, (uintptr_t bytes, uint32_t count),
++{
++	return WebAssembly.validate(HEAPU8.subarray(bytes, bytes + count));
++});
++
++std::unique_ptr<CMemoryFunction> CBasicBlock::CompileEePair(CBasicBlock& next)
++{
++	if(!IsEePairSliceEligible() || !next.IsEePairSliceEligible() || &m_context != &next.m_context)
++		return {};
++	// A guest store without an I-cache flush may make RAM differ from
++	// the currently active translation. Never fuse across that mismatch.
++	const auto sourceMatches = [](const CBasicBlock& block)
++	{
++		const auto* map = block.m_context.m_pMemoryMap->GetInstructionMap(block.m_begin);
++		if(!map || !map->pPointer || map->nType != CMemoryMap::MEMORYMAP_TYPE_MEMORY || map->nEnd < block.m_end + 3)
++			return false;
++		const auto* data = static_cast<const uint8*>(map->pPointer) + block.m_begin - map->nStart;
++		const auto hash = XXH3_128bits(data, block.m_end - block.m_begin + 4);
++		return std::memcmp(&hash, &block.GetCompiledEeSourceHash(), sizeof(hash)) == 0;
++	};
++	if(!sourceMatches(*this) || !sourceMatches(next)) return {};
++	Framework::CMemStream stream;
++	CMipsJitter jitter(Jitter::CreateCodeGen());
++	jitter.SetStream(&stream);
++	jitter.Begin();
++	jitter.MarkFirstBlockLabel();
++	EmitEePairSlice(&jitter);
++	jitter.PushRel(offsetof(CMIPS, m_State.nHasException));
++	jitter.PushCst(0);
++	jitter.BeginIf(Jitter::CONDITION_EQ);
++	{
++		jitter.PushRel(offsetof(CMIPS, m_State.nPC));
++		jitter.PushCst(next.GetBeginAddress());
++		jitter.BeginIf(Jitter::CONDITION_EQ);
++		{
++			next.EmitEePairSlice(&jitter);
++		}
++		jitter.EndIf();
++	}
++	jitter.EndIf();
++	jitter.End();
++	if(!RetroKitValidatePairModule(reinterpret_cast<uintptr_t>(stream.GetBuffer()), stream.GetSize()))
++		return {};
++	return std::make_unique<CMemoryFunction>(stream.GetBuffer(), stream.GetSize());
++}
++#endif
++
+ void CBasicBlock::CompileProlog(CMipsJitter* jitter)
+ {
+ #ifdef DEBUGGER_INCLUDED
+--- a/Source/BasicBlock.h
++++ b/Source/BasicBlock.h
+@@ -77,6 +77,10 @@
+ 	void Execute();
+ 	void Compile();
+ 	virtual void CompileRange(CMipsJitter*);
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE)
++	bool IsEePairSliceEligible() const;
++	std::unique_ptr<CMemoryFunction> CompileEePair(CBasicBlock& next);
++#endif
+ 
+ 	void AddBlockCompileHints(uint32);
+ 
+@@ -131,6 +135,9 @@
+ 	uint128 m_compiledEeSourceHash = {};
+ #endif
+ 
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE)
++	void EmitEePairSlice(CMipsJitter*);
++#endif
+ 	virtual void CompileProlog(CMipsJitter*);
+ 	virtual void CompileEpilog(CMipsJitter*, bool);
+ 
+--- a/Source/GenericMipsExecutor.h
++++ b/Source/GenericMipsExecutor.h
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <cstring>
+ #include <atomic>
+ #endif
+ 
+@@ -20,6 +21,13 @@
+ #include "WasmModuleBuilder.h"
+ #include "Jitter_CodeGen_Wasm.h"
+ #include "MemStream.h"
++
++#if !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++extern std::atomic<int32_t> g_retrokitEePairMode;
++extern std::atomic<uint64_t> g_retrokitEePairOverride;
++extern std::atomic<uint32_t> g_retrokitEePairBuilds;
++extern std::atomic<uint64_t> g_retrokitEePairFused;
++#endif
+ extern std::atomic<uint32_t> g_ps2webExecMismatches; // PS2WEB(F3 W2.2b.2a)
+ extern std::atomic<bool> g_retrokitCaptureCpuTiming;
+ extern std::atomic<uint64_t> g_retrokitRegionLinkNs;
+@@ -105,6 +113,12 @@
+ 		m_mustBreak = false;
+ 		m_initQuota = cycles;
+ #endif
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++		const auto pairMode = m_blockCategory == BLOCK_CATEGORY_PS2_EE
++		                          ? g_retrokitEePairMode.load(std::memory_order_relaxed) : 0;
++		if(pairMode != 0) dispatchCount = RetroKitExecuteEePair(pairMode);
++		else
++#endif
+ 		while(m_context.m_State.nHasException == 0)
+ 		{
+ 			uint32 address = m_context.m_State.nPC & m_addressMask;
+@@ -150,6 +164,9 @@
+ 	{
+ 		m_blockLookup.Clear();
+ #ifdef __EMSCRIPTEN__
++#if !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++		m_retrokitPair = {};
++#endif
+ 		ps2webExecClear();
+ #endif
+ 		m_blocks.clear();
+@@ -604,6 +621,19 @@
+ 
+ 	void ClearActiveBlocksInRangeInternal(uint32 start, uint32 end, CBasicBlock* protectedBlock)
+ 	{
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++		if(m_retrokitPair.fn)
++		{
++			for(const auto& source : m_retrokitPair.sources)
++			{
++				if(RangesOverlap(source.begin, source.end, start, end))
++				{
++					m_retrokitPair.fn.reset();
++					break;
++				}
++			}
++		}
++#endif
+ 		//Widen scan range since blocks starting before the range can end in the range
+ 		uint32 scanStart = static_cast<uint32>(std::max<int64>(0, static_cast<uint64>(start) - MAX_BLOCK_SIZE));
+ 		uint32 scanEnd = end;
+@@ -659,6 +689,169 @@
+ 	uint32 m_addressMask = 0;
+ 	BLOCK_CATEGORY m_blockCategory = BLOCK_CATEGORY_UNKNOWN;
+ 
++
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++	struct RetroKitPairSource
++	{
++		const void* address = nullptr;
++		uint32 begin = 0, end = 0;
++		std::array<uint32, 12> words{};
++		size_t bytes = 0;
++	};
++
++	// At most one live function and a fixed-size training table. A trace
++	// without recent hits gives way to the next hot edge (e.g. after boot).
++	struct RetroKitPairState
++	{
++		struct Candidate { uint64_t edge = 0; uint8 hits = 0; };
++		std::array<Candidate, 512> candidates{};
++		std::array<RetroKitPairSource, 2> sources{};
++		std::unique_ptr<CMemoryFunction> fn;
++		uint64_t overrideEdge = 0;
++		uint32 entry = MIPS_INVALID_PC;
++		int32 cycles = 0;
++		uint32 slow = 0, hits = 0, samples = 0, sampleIn = 1, random = 0xCAFEBABE;
++	};
++
++	bool RetroKitBuildEePair(CBasicBlock& a, CBasicBlock& b)
++	{
++		if(a.Ps2webSpecSum() || b.Ps2webSpecSum() ||
++		   !a.IsEePairSliceEligible() || !b.IsEePairSliceEligible()) return false;
++		std::array<RetroKitPairSource, 2> sources{};
++		const CBasicBlock* blocks[] = {&a, &b};
++		int32 cycles = 0;
++		for(size_t i = 0; i < sources.size(); ++i)
++		{
++			auto& source = sources[i];
++			source.begin = blocks[i]->GetBeginAddress();
++			source.end = blocks[i]->GetEndAddress();
++			const auto* map = m_context.m_pMemoryMap->GetInstructionMap(source.begin);
++			if(!map || !map->pPointer || map->nType != CMemoryMap::MEMORYMAP_TYPE_MEMORY ||
++			   map->nEnd < source.end + 3) return false;
++			source.address = static_cast<const uint8*>(map->pPointer) + source.begin - map->nStart;
++			source.bytes = source.end - source.begin + 4;
++			std::memcpy(source.words.data(), source.address, source.bytes);
++			cycles += source.bytes / 4;
++		}
++		auto fn = a.CompileEePair(b);
++		if(!fn) return false;
++		auto& trace = m_retrokitPair;
++		trace.sources = sources;
++		trace.entry = a.GetBeginAddress();
++		trace.cycles = cycles;
++		trace.slow = trace.hits = 0;
++		trace.fn = std::move(fn);
++		g_retrokitEePairBuilds.fetch_add(1, std::memory_order_relaxed);
++		return true;
++	}
++
++	void RetroKitTrainEePair(uint32 pc, uint32 next)
++	{
++		constexpr uint32 ramEnd = 0x02000000;
++		auto& trace = m_retrokitPair;
++		if(pc != next && pc < ramEnd && next < ramEnd && !((pc | next) & 3))
++		{
++			const auto edge = (static_cast<uint64_t>(pc) << 32) | next;
++			const uint32 hash = ((pc >> 2) * 0x7FEB352Du) ^ ((next >> 2) * 0x846CA68Bu);
++			auto& c = trace.candidates[(hash ^ (hash >> 16)) % trace.candidates.size()];
++			if(c.edge == edge)
++			{
++				if(c.hits != 255) ++c.hits;
++			}
++			else if(c.hits <= 1) c = {edge, 1};
++			else --c.hits;
++		}
++		if(++trace.samples < 4096) return;
++		trace.samples = 0;
++		// Try the strongest observed paths, rather than locking in the first
++		// eligible edge. Keep analysis and module compilation bounded.
++		for(int i = 0; i < 12; ++i)
++		{
++			auto top = std::max_element(trace.candidates.begin(), trace.candidates.end(),
++			                            [](const auto& a, const auto& b) { return a.hits < b.hits; });
++			if(top->hits < 24) break;
++			top->hits = 0;
++			const auto from = static_cast<uint32>(top->edge >> 32);
++			const auto to = static_cast<uint32>(top->edge);
++			if(RetroKitBuildEePair(*m_blockLookup.FindBlockAt(from), *m_blockLookup.FindBlockAt(to))) break;
++		}
++		trace.candidates = {};
++	}
++
++	uint64_t RetroKitExecuteEePair(int32 mode)
++	{
++		auto& trace = m_retrokitPair;
++		const auto edge = mode == 2 ? g_retrokitEePairOverride.load(std::memory_order_acquire) : 0;
++		if(trace.overrideEdge != edge)
++		{
++			trace = {};
++			trace.overrideEdge = edge;
++		}
++		uint64_t count = 0, fused = 0;
++		auto& state = m_context.m_State;
++		while(state.nHasException == 0)
++		{
++			const auto pc = state.nPC;
++			const bool canonicalEntry = state.nDelayedJumpAddr == MIPS_INVALID_PC;
++			if(trace.fn && pc == trace.entry && canonicalEntry)
++			{
++				const auto& a = trace.sources[0];
++				const auto& b = trace.sources[1];
++				if(std::memcmp(a.address, a.words.data(), a.bytes) == 0 &&
++				   std::memcmp(b.address, b.words.data(), b.bytes) == 0)
++				{
++					const auto before = state.cycleQuota;
++					(*trace.fn)(&m_context);
++					const bool ranBoth = before - state.cycleQuota == trace.cycles;
++					count += ranBoth ? 2 : 1;
++					fused += ranBoth;
++					if(trace.hits != UINT32_MAX) trace.hits += ranBoth;
++					continue;
++				}
++				// Never execute a translation once its backing code differs.
++				trace.fn.reset();
++			}
++			const auto address = pc & m_addressMask;
++			auto* block = Ps2webVerifyBlock(address, m_blockLookup.FindBlockAt(address));
++			if(trace.fn && !edge && ++trace.slow >= 262144)
++			{
++				// Even infrequent calls can indefinitely renew a time-to-live.
++				// Measure volume instead so a new level can train a better pair.
++				if(trace.hits < 1200)
++				{
++					trace.fn.reset();
++					trace.sampleIn = 1u << 20; // cooldown: avoid JIT churn on transient scenes
++				}
++				trace.slow = trace.hits = 0;
++			}
++			if(edge && !trace.fn && canonicalEntry && pc == static_cast<uint32>(edge >> 32))
++			{
++				// Testing override: retry at a bounded rate after invalidation.
++				if(trace.sampleIn == 1)
++				{
++					RetroKitBuildEePair(*block, *m_blockLookup.FindBlockAt(static_cast<uint32>(edge)));
++					trace.sampleIn = trace.fn ? 1 : 1024;
++				}
++				else --trace.sampleIn;
++			}
++			block->Execute();
++			++count;
++			if(!trace.fn && !edge && --trace.sampleIn == 0)
++			{
++				trace.random = trace.random * 1664525u + 1013904223u;
++				trace.sampleIn = 128 + (trace.random >> 24);
++				const bool valid = canonicalEntry && state.nHasException == 0 &&
++				                   state.nDelayedJumpAddr == MIPS_INVALID_PC;
++				RetroKitTrainEePair(pc, valid ? state.nPC : pc);
++			}
++		}
++		if(fused) g_retrokitEePairFused.fetch_add(fused, std::memory_order_relaxed);
++		return count;
++	}
++
++	RetroKitPairState m_retrokitPair;
++#endif
++
+ 	BlockLookupType m_blockLookup;
+ #ifdef __EMSCRIPTEN__
+ 	std::vector<uint32> m_ps2webKey;
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -212,6 +212,29 @@
+ double getVblanks() { return static_cast<double>(g_ps2webVblanks.load(std::memory_order_relaxed)); }
+ int getCrtFrameRate() { return (g_virtualMachine && g_virtualMachine->GetGSHandler()) ? static_cast<int>(g_virtualMachine->GetGSHandler()->GetCrtFrameRate()) : 60; }
+ extern int g_ps2webLimiterMode; // PS2WEB(15), FrameLimiter.cpp
++
++#if !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++std::atomic<int32_t> g_retrokitEePairMode{1}; // enabled for EE only
++std::atomic<uint64_t> g_retrokitEePairOverride{0};
++std::atomic<uint32_t> g_retrokitEePairBuilds{0};
++std::atomic<uint64_t> g_retrokitEePairFused{0};
++
++void retrokitSetEePairAuto(bool enabled)
++{
++	g_retrokitEePairMode.store(enabled ? 1 : 0, std::memory_order_release);
++}
++bool retrokitSetEePair(uint32 a, uint32 b)
++{
++	if(a == 0 || b == 0 || a == b || ((a | b) & 3) || a >= 0x02000000 || b >= 0x02000000)
++		return false;
++	g_retrokitEePairOverride.store((static_cast<uint64_t>(a) << 32) | b, std::memory_order_release);
++	g_retrokitEePairMode.store(2, std::memory_order_release);
++	return true;
++}
++uint32 retrokitEePairBuilds() { return g_retrokitEePairBuilds.load(std::memory_order_relaxed); }
++double retrokitEePairFused() { return static_cast<double>(g_retrokitEePairFused.load(std::memory_order_relaxed)); }
++#endif
++
+ void setLimiterMode(int m) { g_ps2webLimiterMode = (m != 0) ? 1 : 0; }
+ int getLimiterMode() { return g_ps2webLimiterMode; }
+ int getFrameLimit() { return CAppConfig::GetInstance().GetPreferenceBoolean(PREF_PS2_LIMIT_FRAMERATE) ? 1 : 0; }
+@@ -373,6 +396,12 @@
+ 	function("getDiscCtrlPtr", &getDiscCtrlPtr); // PS2WEB(15)
+ 	function("setFrameLimit", &setFrameLimit);
+ 	function("getVblanks", &getVblanks);
++#if !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
++	function("retrokitSetEePairAuto", &retrokitSetEePairAuto);
++	function("retrokitSetEePair", &retrokitSetEePair);
++	function("retrokitEePairBuilds", &retrokitEePairBuilds);
++	function("retrokitEePairFused", &retrokitEePairFused);
++#endif
+ 	function("setLimiterMode", &setLimiterMode);
+ 	function("getLimiterMode", &getLimiterMode);
+ 	function("getCrtFrameRate", &getCrtFrameRate);

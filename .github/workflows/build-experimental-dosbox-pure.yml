@@ -27,7 +27,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
           cd retroarch
-          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+          git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile dosbox_pure
         run: |

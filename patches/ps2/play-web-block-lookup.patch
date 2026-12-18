@@ -1,0 +1,112 @@
+--- a/Source/BlockLookupTwoWay.h
++++ b/Source/BlockLookupTwoWay.h
+@@ -15,7 +15,12 @@
+ 		m_subTableCount = (maxAddress + SUBTABLE_MASK) / SUBTABLE_SIZE;
+ 		assert(m_subTableCount != 0);
+ 		m_blockTable = new BlockType*[m_subTableCount];
++#ifdef __EMSCRIPTEN__
++		m_emptySubTable = MakeEmptySubTable();
++		for(uint32 i = 0; i < m_subTableCount; i++) m_blockTable[i] = m_emptySubTable;
++#else
+ 		memset(m_blockTable, 0, sizeof(BlockType*) * m_subTableCount);
++#endif
+ 	}
+ 
+ 	~BlockLookupTwoWay()
+@@ -23,11 +28,11 @@
+ 		for(unsigned int i = 0; i < m_subTableCount; i++)
+ 		{
+ 			auto subTable = m_blockTable[i];
+-			if(subTable)
+-			{
+-				delete[] subTable;
+-			}
++			if(!IsAbsent(subTable)) delete[] subTable;
+ 		}
++#ifdef __EMSCRIPTEN__
++		delete[] m_emptySubTable;
++#endif
+ 		delete[] m_blockTable;
+ 	}
+ 
+@@ -36,10 +41,14 @@
+ 		for(unsigned int i = 0; i < m_subTableCount; i++)
+ 		{
+ 			auto subTable = m_blockTable[i];
+-			if(subTable)
++			if(!IsAbsent(subTable))
+ 			{
+ 				delete[] subTable;
++#ifdef __EMSCRIPTEN__
++				m_blockTable[i] = m_emptySubTable;
++#else
+ 				m_blockTable[i] = nullptr;
++#endif
+ 			}
+ 		}
+ 	}
+@@ -51,15 +60,7 @@
+ 		uint32 loAddress = address & SUBTABLE_MASK;
+ 		assert(hiAddress < m_subTableCount);
+ 		auto& subTable = m_blockTable[hiAddress];
+-		if(!subTable)
+-		{
+-			const uint32 subTableSize = SUBTABLE_SIZE / INSTRUCTION_SIZE;
+-			subTable = new BlockType[subTableSize];
+-			for(uint32 i = 0; i < subTableSize; i++)
+-			{
+-				subTable[i] = m_emptyBlock;
+-			}
+-		}
++		if(IsAbsent(subTable)) subTable = MakeEmptySubTable();
+ 		assert(subTable[loAddress / INSTRUCTION_SIZE] == m_emptyBlock);
+ 		subTable[loAddress / INSTRUCTION_SIZE] = block;
+ 	}
+@@ -71,7 +72,7 @@
+ 		uint32 loAddress = address & SUBTABLE_MASK;
+ 		assert(hiAddress < m_subTableCount);
+ 		auto& subTable = m_blockTable[hiAddress];
+-		assert(subTable);
++		assert(!IsAbsent(subTable));
+ 		assert(subTable[loAddress / INSTRUCTION_SIZE] != m_emptyBlock);
+ 		subTable[loAddress / INSTRUCTION_SIZE] = m_emptyBlock;
+ 	}
+@@ -82,7 +83,9 @@
+ 		uint32 loAddress = address & SUBTABLE_MASK;
+ 		assert(hiAddress < m_subTableCount);
+ 		auto& subTable = m_blockTable[hiAddress];
++#ifndef __EMSCRIPTEN__
+ 		if(!subTable) return m_emptyBlock;
++#endif
+ 		auto result = subTable[loAddress / INSTRUCTION_SIZE];
+ 		return result;
+ 	}
+@@ -96,6 +99,28 @@
+ 		INSTRUCTION_SIZE = 4,
+ 	};
+ 
++	BlockType* MakeEmptySubTable() const
++	{
++		constexpr uint32 count = SUBTABLE_SIZE / INSTRUCTION_SIZE;
++		auto* table = new BlockType[count];
++		for(uint32 i = 0; i < count; i++) table[i] = m_emptyBlock;
++		return table;
++	}
++
++	bool IsAbsent(const BlockType* table) const
++	{
++#ifdef __EMSCRIPTEN__
++		return table == m_emptySubTable;
++#else
++		return table == nullptr;
++#endif
++	}
++
++#ifdef __EMSCRIPTEN__
++	// Share a page of empty entries for all absent subtables. Enable a
++	// two-load dispatch without an absent-page branch; never mutate it.
++	BlockType* m_emptySubTable = nullptr;
++#endif
+ 	BlockType m_emptyBlock = nullptr;
+ 	BlockType** m_blockTable = nullptr;
+ 	uint32 m_subTableCount = 0;

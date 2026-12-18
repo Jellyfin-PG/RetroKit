@@ -3,6 +3,8 @@ import test from 'node:test';
 import {
   buildRetroArchInputConfigLines,
   EmulatorJSAdapter,
+  CoreRegistry,
+  GameCubeAdapter,
   LIBRETRO_PLAYER_KEYMAPS,
   LibretroAdapter,
   LoveAdapter,
@@ -213,4 +215,182 @@ test('PlayerInputChannel OR-aggregates dual-mapped buttons, axes, and keys per p
   assert.equal(p1.isButtonPressed('ACTION_RIGHT'), false);
   p2.handleGamepadState(mkGamepad([]));
   assert.equal(p2.isButtonPressed('ACTION_RIGHT'), false);
+});
+
+test('PlayAdapter uses the native pad and axes when the PS2WEB bridge is present', () => {
+  const adapter = new PlayAdapter();
+  const events = [];
+  adapter._playModule = {
+    retrokitSetButton: (...args) => events.push(['button', ...args]),
+    retrokitSetAxis: (...args) => events.push(['axis', ...args]),
+  };
+  adapter.rawSendButton(1, 0, true);
+  adapter.rawSendButton(1, 0, false);
+  adapter.rawSendAxis(1, 2, -1);
+  adapter.rawSendAxis(0, 1, 1);
+  assert.deepEqual(events, [
+    ['button', 1, 0, true],
+    ['button', 1, 0, false],
+    ['axis', 1, 2, -32768],
+    ['axis', 0, 1, 32767],
+  ]);
+});
+
+test('PlayAdapter copies the live RAM view and rejects reads outside EE RAM', () => {
+  const adapter = new PlayAdapter();
+  const memory = { buffer: new Uint8Array([0, 0, 5, 6, 7]).buffer };
+  adapter._playModule = {
+    retrokitGetRamPointer: () => 2,
+    retrokitGetRamSize: () => 3,
+    wasmMemory: memory,
+  };
+  const first = adapter.rawReadMemory(0, 2);
+  memory.buffer = new Uint8Array([0, 0, 8, 9, 10, 0]).buffer;
+  assert.deepEqual(first, new Uint8Array([5, 6]));
+  assert.deepEqual(adapter.rawReadMemory(0, 2), new Uint8Array([8, 9]));
+  assert.equal(adapter.rawReadMemory(-1, 2), null);
+  assert.equal(adapter.rawReadMemory(2, 2), null);
+});
+
+test('PlayAdapter waits for native save and restore completion and removes temporary files', async () => {
+  const adapter = new PlayAdapter();
+  assert.equal(await adapter.rawSaveState(), null);
+  const files = new Map();
+  const saved = Uint8Array.of(1, 2, 3);
+  let job;
+  let restored;
+  adapter.capabilities.saveStates = true;
+  adapter._playModule = {
+    FS: {
+      writeFile: (path, data) => files.set(path, data),
+      readFile: (path) => files.get(path),
+      unlink: (path) => files.delete(path),
+    },
+    retrokitBeginState: (path, load) => {
+      job = { path, load, polls: 0 };
+      return true;
+    },
+    retrokitPollState: () => {
+      if (job.polls++ === 0) return 0;
+      if (job.load) restored = files.get(job.path);
+      else files.set(job.path, saved);
+      return 1;
+    },
+  };
+  const saving = adapter.rawSaveState();
+  assert.equal(await adapter.rawLoadState(saved), false);
+  assert.deepEqual(await saving, saved);
+  assert.equal(files.size, 0);
+  assert.equal(await adapter.rawLoadState(saved), true);
+  assert.deepEqual(restored, saved);
+  assert.equal(files.size, 0);
+});
+
+test('CoreRegistry selects Dolphin for GameCube and preserves shared disc defaults', () => {
+  const dolphin = CoreRegistry.resolveCoreFromFileName('fixture.iso', 'gcn');
+  assert.equal(dolphin?.id, 'dolphin');
+  assert.equal(dolphin?.needsWebGPU, true);
+  assert.equal(dolphin?.capabilities.saveStates, true);
+  assert.equal(dolphin?.capabilities.sram, true);
+  assert.equal(dolphin?.capabilities.maxPlayers, 1);
+  assert.equal(CoreRegistry.resolveCoreFromFileName('fixture.rvz')?.id, 'dolphin');
+  assert.equal(CoreRegistry.resolveCoreFromFileName('fixture.iso', 'ps2')?.id, 'play');
+  assert.equal(CoreRegistry.resolveCoreFromFileName('fixture.chd')?.id, 'pcsx_rearmed');
+});
+
+test('GameCubeAdapter forwards portable save state bytes, cards and raw input', async () => {
+  const adapter = new GameCubeAdapter();
+  const state = Uint8Array.of(2, 5, 8);
+  const cards = { '/user/GC/USA/Card A.raw': Uint8Array.of(4, 5, 6) };
+  const sent = [];
+  adapter.runtime = {
+    exportState: async () => state,
+    importState: async (bytes) => { sent.push(bytes); return true; },
+    exportCards: async () => cards,
+    importCards: async (files) => { sent.push(files); },
+    flushCards: async () => { sent.push('flush'); },
+    setButton: (name, pressed) => sent.push([name, pressed]),
+    setAxis: (axis, value) => sent.push([axis, value]),
+  };
+  assert.deepEqual(await adapter.rawSaveState(), state);
+  assert.equal(await adapter.rawLoadState(state), true);
+  assert.deepEqual(await adapter.rawGetSram(), cards);
+  assert.equal(await adapter.rawSetSram(cards), true);
+  await adapter.rawFlushSram();
+  adapter.rawSendButton(0, 8, true);
+  adapter.rawSendButton(1, 8, true); // No second controller advertised.
+  adapter.rawSendAxis(0, 2, -0.5);
+  assert.deepEqual(sent, [state, cards, 'flush', ['A', true], [2, -0.5]]);
+});
+
+test('PlayAdapter uses the VM card directories for both slots and requests a real reboot', async () => {
+  const adapter = new PlayAdapter();
+  const files = new Map();
+  const paths = ['/native-card-zero', '/native-card-one'];
+  const dirs = new Set(paths);
+  const boots = [];
+  adapter._playModule = {
+    retrokitGetMemoryCardPath: (slot) => paths[slot],
+    bootDiscImage: (file) => boots.push(file),
+    FS: {
+      analyzePath: (path) => ({ exists: dirs.has(path) }),
+      mkdirTree: (path) => dirs.add(path),
+      writeFile: (path, bytes) => files.set(path, bytes),
+      readFile: (path) => files.get(path),
+      readdir: (path) => [
+        '.', '..',
+        ...[...dirs, ...files.keys()].filter(
+          (entry) => entry.slice(0, entry.lastIndexOf('/')) === path,
+        ).map((entry) => entry.slice(path.length + 1)),
+      ],
+      lstat: (path) => ({ mode: dirs.has(path) ? 1 : 2 }),
+      isDir: (mode) => mode === 1,
+      isFile: (mode) => mode === 2,
+    },
+  };
+  const cards = {
+    'BASCUS-TEST/save': Uint8Array.of(1, 2),
+    'mc1/BASCUS-TEST/save': Uint8Array.of(3, 4),
+  };
+  assert.equal(await adapter.rawSetSram(cards), true);
+  assert.deepEqual(files.get('/native-card-zero/BASCUS-TEST/save'), cards['BASCUS-TEST/save']);
+  assert.deepEqual(files.get('/native-card-one/BASCUS-TEST/save'), cards['mc1/BASCUS-TEST/save']);
+  assert.deepEqual(await adapter.rawGetSram(), cards);
+  assert.equal(await adapter.rawSetSram({ '../escape': Uint8Array.of(0) }), false);
+  adapter._bootFileName = 'game.iso';
+  await adapter.restart();
+  assert.deepEqual(boots, ['game.iso']);
+});
+
+test('Play! measures actual frame and PS2 clock rates without assuming 60 FPS', () => {
+  const adapter = new PlayAdapter();
+  assert.ok(Number.isNaN(adapter.rawGetFrameMetrics(0).fps));
+  let count = 110;
+  let vblanks = 500;
+  adapter._playModule = {
+    getTotalFrames: () => count,
+    getVblanks: () => vblanks,
+    getCrtFrameRate: () => 50,
+  };
+  assert.ok(Number.isNaN(adapter.rawGetFrameMetrics(1000).fps));
+  count += 30;
+  vblanks += 60;
+  assert.deepEqual(adapter.rawGetFrameMetrics(2200), {
+    fps: 25,
+    vblanksPerSecond: 50,
+    targetVblanksPerSecond: 50,
+  });
+  vblanks += 50;
+  assert.equal(adapter.rawGetFrameMetrics(3200).fps, 0);
+  count -= 10;
+  assert.ok(Number.isNaN(adapter.rawGetFrameMetrics(4200).fps));
+});
+
+test('Play! counts across the signed native GS counter boundary', () => {
+  const adapter = new PlayAdapter();
+  let frameCounter = 0x7ffffffe;
+  adapter._playModule = { getTotalFrames: () => frameCounter };
+  adapter.rawGetFrameMetrics(0);
+  frameCounter = -0x7ffffffe;
+  assert.equal(adapter.rawGetFrameMetrics(1000).fps, 4);
 });

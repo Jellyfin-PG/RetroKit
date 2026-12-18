@@ -1,4 +1,5 @@
 import { EmulatorJSAdapter } from './adapters/EmulatorJSAdapter';
+import { GameCubeAdapter } from './adapters/GameCubeAdapter';
 import type { ICoreAdapter } from './adapters/ICoreAdapter';
 import { LibretroAdapter } from './adapters/LibretroAdapter';
 import { LoveAdapter } from './adapters/LoveAdapter';
@@ -209,7 +210,10 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     let processedRom: ArrayBuffer | Blob | string | Uint8Array = rom;
     let romBytes: Uint8Array | null = null;
 
-    if (!isLargeMedia) {
+    const directDisc =
+      (coreMeta.family === 'play' || coreMeta.family === 'dolphin') &&
+      !options?.patch;
+    if (!isLargeMedia && !directDisc) {
       if (typeof rom === 'string') {
         const resp = await fetch(rom, { headers: this._config.fetchHeaders });
         const buf = await resp.arrayBuffer();
@@ -265,7 +269,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
             console.warn('[RetroKit] RetroAchievements lookup failed:', err);
           });
       }
-    } else if (this.achievements.isLoggedIn) {
+    } else if (!directDisc && this.achievements.isLoggedIn) {
       // For large disc images, hash the initial sector slice for identifier lookup
       try {
         const headerSlice = await (rom as Blob).slice(0, 65536).arrayBuffer();
@@ -384,6 +388,13 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
 
   public pause(): void {
     if (!this._adapter) return;
+    if (this._adapter.capabilities.pause === false) {
+      this.emit('log', {
+        message: 'Pause is not available in this core build.',
+        level: 'warn',
+      });
+      return;
+    }
     this._adapter.pause();
     this._isPaused = true;
     if (this._fpsTimer) {
@@ -538,8 +549,10 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     if (this._fpsTimer) clearInterval(this._fpsTimer);
     const timer = setInterval(() => {
       if (this._isRunning && !this._isPaused && this._adapter) {
-        const fps = this._adapter.rawGetFps() || 60;
-        this.emit('fps', { fps });
+        const metrics = this._adapter.rawGetFrameMetrics?.() ?? {
+          fps: this._adapter.rawGetFps() || 60,
+        };
+        this.emit('fps', metrics);
       }
     }, 1000);
     if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
@@ -583,7 +596,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     }
     const meta = CoreRegistry.getCore(this._adapter.id);
     return (
-      meta || {
+      (meta ? { ...meta, capabilities: this._adapter.capabilities } : null) || {
         id: this._adapter.id,
         name: this._adapter.name,
         system: this._adapter.system,
@@ -698,6 +711,8 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     switch (meta.family) {
       case 'play':
         return new PlayAdapter();
+      case 'dolphin':
+        return new GameCubeAdapter();
       case 'ruffle':
         return new RuffleAdapter();
       case 'pico8':

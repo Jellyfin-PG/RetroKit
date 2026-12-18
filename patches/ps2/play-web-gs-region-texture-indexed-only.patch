@@ -1,0 +1,153 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -328,7 +328,7 @@
+ 	Framework::OpenGl::ProgramPtr GenerateShader(const SHADERCAPS&);
+ 	Framework::OpenGl::CShader GenerateVertexShader(const SHADERCAPS&);
+ 	Framework::OpenGl::CShader GenerateFragmentShader(const SHADERCAPS&);
+-	std::string GenerateTexCoordClampingSection(TEXTURE_CLAMP_MODE, const char*);
++	std::string GenerateTexCoordClampingSection(TEXTURE_CLAMP_MODE, const char*, bool);
+ 	std::string GenerateAlphaTestSection(ALPHA_TEST_METHOD, ALPHA_TEST_FAIL_METHOD);
+ 	std::string GenerateAlphaBlendSection(ALPHABLEND_ABD, ALPHABLEND_ABD, ALPHABLEND_C, ALPHABLEND_ABD);
+ 
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL_Shader.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL_Shader.cpp
+@@ -199,7 +199,44 @@
+ 	shaderBuilder << "	return (g_alphaAsIndex != 0.0) ? s.a : s.r;" << std::endl;
+ 	shaderBuilder << "}" << std::endl;
+ 
+-	if(caps.texClampS == TEXTURE_CLAMP_MODE_REGION_REPEAT || caps.texClampT == TEXTURE_CLAMP_MODE_REGION_REPEAT)
++	// Direct-color textures rely on GL filtering of fractional UVs. Exact
++	// integer region addressing is only used for indexed samples, whose
++	// bilinear interpolation is implemented explicitly below.
++	bool exactIndexedRepeat = false;
++#ifdef __EMSCRIPTEN__
++	exactIndexedRepeat = caps.isIndexedTextureSource();
++	if(exactIndexedRepeat &&
++	   (caps.texClampS == TEXTURE_CLAMP_MODE_REGION_REPEAT || caps.texClampT == TEXTURE_CLAMP_MODE_REGION_REPEAT ||
++	    caps.texClampS == TEXTURE_CLAMP_MODE_REGION_REPEAT_SIMPLE || caps.texClampT == TEXTURE_CLAMP_MODE_REGION_REPEAT_SIMPLE))
++	{
++		// Only the low 10 bits of a GS texture coordinate can contribute to
++		// REGION_REPEAT. Reduce before int conversion for very small Q, and
++		// use actual bit operations (the software loop dropped negative bits).
++		shaderBuilder << "highp float gsRegionRepeat(highp float coord, highp int mask, highp int fix) {"
++		                 "highp int i = (isnan(coord) || isinf(coord)) ? 0 : int(mod(trunc(coord), 1024.0));"
++		                 "return float((i & mask) | fix); }" << std::endl;
++	}
++
++	auto isRegion = [](uint32 mode) {
++		return mode == TEXTURE_CLAMP_MODE_REGION_CLAMP || mode == TEXTURE_CLAMP_MODE_REGION_REPEAT ||
++		       mode == TEXTURE_CLAMP_MODE_REGION_REPEAT_SIMPLE;
++	};
++	bool clampEachIndexTap = caps.isIndexedTextureSource() && caps.texBilinearFilter &&
++	                         (isRegion(caps.texClampS) || isRegion(caps.texClampT));
++	if(clampEachIndexTap)
++	{
++		// Match GS/Vulkan order: compute both texel coordinates first; apply
++		// REGION addressing to each tap, then look up the CLUT and interpolate.
++		shaderBuilder << "highp vec2 gsClampIndexTap(highp vec2 uv) {" << std::endl;
++		shaderBuilder << "	highp vec3 texCoord = vec3(uv, 1.0);" << std::endl;
++		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampS), "s", exactIndexedRepeat);
++		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampT), "t", exactIndexedRepeat);
++		shaderBuilder << "	return (texCoord.st + 0.5) / g_textureSize;" << std::endl;
++		shaderBuilder << "}" << std::endl;
++	}
++#endif
++	if(!exactIndexedRepeat &&
++	   (caps.texClampS == TEXTURE_CLAMP_MODE_REGION_REPEAT || caps.texClampT == TEXTURE_CLAMP_MODE_REGION_REPEAT))
+ 	{
+ 		shaderBuilder << s_andFunction << std::endl;
+ 		shaderBuilder << s_orFunction << std::endl;
+@@ -250,11 +287,15 @@
+ 	shaderBuilder << "	highp vec3 texCoord = v_texCoord;" << std::endl;
+ 	shaderBuilder << "	texCoord.st /= texCoord.p;" << std::endl;
+ 
++#ifdef __EMSCRIPTEN__
++	if(!clampEachIndexTap && ((caps.texClampS != TEXTURE_CLAMP_MODE_STD) || (caps.texClampT != TEXTURE_CLAMP_MODE_STD)))
++#else
+ 	if((caps.texClampS != TEXTURE_CLAMP_MODE_STD) || (caps.texClampT != TEXTURE_CLAMP_MODE_STD))
++#endif
+ 	{
+ 		shaderBuilder << "	texCoord.st *= g_textureSize.st;" << std::endl;
+-		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampS), "s");
+-		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampT), "t");
++		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampS), "s", exactIndexedRepeat);
++		shaderBuilder << GenerateTexCoordClampingSection(static_cast<TEXTURE_CLAMP_MODE>(caps.texClampT), "t", exactIndexedRepeat);
+ 		shaderBuilder << "	texCoord.st /= g_textureSize.st;" << std::endl;
+ 	}
+ 
+@@ -277,10 +318,25 @@
+ 		}
+ 		else
+ 		{
+-			shaderBuilder << "	float tlIdx = ps2webIndex(texture(g_texture, texCoord.st                                     )) * 255.0;" << std::endl;
+-			shaderBuilder << "	float trIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(g_texelSize.x, 0)            )) * 255.0;" << std::endl;
+-			shaderBuilder << "	float blIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(0, g_texelSize.y)            )) * 255.0;" << std::endl;
+-			shaderBuilder << "	float brIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(g_texelSize.x, g_texelSize.y))) * 255.0;" << std::endl;
++#ifdef __EMSCRIPTEN__
++			if(clampEachIndexTap)
++			{
++				shaderBuilder << "	highp vec2 linearPos = texCoord.st * g_textureSize - 0.5;" << std::endl;
++				shaderBuilder << "	linearPos = mix(linearPos, vec2(0.0), bvec2(any(isinf(linearPos)) || any(isnan(linearPos))));" << std::endl;
++				shaderBuilder << "	highp vec2 tap = trunc(linearPos);" << std::endl;
++				shaderBuilder << "	float tlIdx = ps2webIndex(texture(g_texture, gsClampIndexTap(tap))) * 255.0;" << std::endl;
++				shaderBuilder << "	float trIdx = ps2webIndex(texture(g_texture, gsClampIndexTap(tap + vec2(1, 0)))) * 255.0;" << std::endl;
++				shaderBuilder << "	float blIdx = ps2webIndex(texture(g_texture, gsClampIndexTap(tap + vec2(0, 1)))) * 255.0;" << std::endl;
++				shaderBuilder << "	float brIdx = ps2webIndex(texture(g_texture, gsClampIndexTap(tap + vec2(1, 1)))) * 255.0;" << std::endl;
++			}
++			else
++#endif
++			{
++				shaderBuilder << "	float tlIdx = ps2webIndex(texture(g_texture, texCoord.st                                     )) * 255.0;" << std::endl;
++				shaderBuilder << "	float trIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(g_texelSize.x, 0)            )) * 255.0;" << std::endl;
++				shaderBuilder << "	float blIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(0, g_texelSize.y)            )) * 255.0;" << std::endl;
++				shaderBuilder << "	float brIdx = ps2webIndex(texture(g_texture, texCoord.st + vec2(g_texelSize.x, g_texelSize.y))) * 255.0;" << std::endl;
++			}
+ 
+ 			if(caps.texSourceMode == TEXTURE_SOURCE_MODE_IDX4)
+ 			{
+@@ -299,7 +355,12 @@
+ 				shaderBuilder << "	vec4 br = expandAlpha(texture(g_palette, vec2(brIdx / 256.0 + paletteTexelBias, 0)));" << std::endl;
+ 			}
+ 
++#ifdef __EMSCRIPTEN__
++			shaderBuilder << (clampEachIndexTap ? "	highp vec2 f = fract(linearPos);" :
++			                                      "	highp vec2 f = fract(texCoord.st * g_textureSize);") << std::endl;
++#else
+ 			shaderBuilder << "	highp vec2 f = fract(texCoord.st * g_textureSize);" << std::endl;
++#endif
+ 			shaderBuilder << "	vec4 tA = mix(tl, tr, f.x);" << std::endl;
+ 			shaderBuilder << "	vec4 tB = mix(bl, br, f.x);" << std::endl;
+ 			shaderBuilder << "	textureColor = mix(tA, tB, f.y);" << std::endl;
+@@ -483,7 +544,7 @@
+ 	return result;
+ }
+ 
+-std::string CGSH_OpenGL::GenerateTexCoordClampingSection(TEXTURE_CLAMP_MODE clampMode, const char* coordinate)
++std::string CGSH_OpenGL::GenerateTexCoordClampingSection(TEXTURE_CLAMP_MODE clampMode, const char* coordinate, bool exactIndexedRepeat)
+ {
+ 	std::stringstream shaderBuilder;
+ 
+@@ -501,10 +562,23 @@
+ 		              << "max(g_clampMin." << coordinate << ", texCoord." << coordinate << "));" << std::endl;
+ 		break;
+ 	case TEXTURE_CLAMP_MODE_REGION_REPEAT:
++		if(exactIndexedRepeat)
++		{
++			shaderBuilder << "	texCoord." << coordinate << " = gsRegionRepeat(texCoord." << coordinate
++			              << ", int(g_clampMin." << coordinate << "), int(g_clampMax." << coordinate << "));" << std::endl;
++			break;
++		}
+ 		shaderBuilder << "	texCoord." << coordinate << " = or(int(and(int(texCoord." << coordinate << "), "
+ 		              << "int(g_clampMin." << coordinate << "))), int(g_clampMax." << coordinate << "));";
+ 		break;
+ 	case TEXTURE_CLAMP_MODE_REGION_REPEAT_SIMPLE:
++		if(exactIndexedRepeat)
++		{
++			// Recover the original (power-of-two modulus minus one) mask.
++			shaderBuilder << "	texCoord." << coordinate << " = gsRegionRepeat(texCoord." << coordinate
++			              << ", int(g_clampMin." << coordinate << ") - 1, int(g_clampMax." << coordinate << "));" << std::endl;
++			break;
++		}
+ 		shaderBuilder << "	texCoord." << coordinate << " = mod(texCoord." << coordinate << ", "
+ 		              << "g_clampMin." << coordinate << ") + g_clampMax." << coordinate << ";" << std::endl;
+ 		break;

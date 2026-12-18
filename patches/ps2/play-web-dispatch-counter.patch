@@ -1,0 +1,30 @@
+--- a/Source/GenericMipsExecutor.h
++++ b/Source/GenericMipsExecutor.h
+@@ -93,6 +93,7 @@
+ 		// the EE is timed in CPS2VM::UpdateEe). steady_clock read only when armed.
+ 		std::chrono::steady_clock::time_point _ps2webT0;
+ 		if(m_ps2webExecNs) _ps2webT0 = std::chrono::steady_clock::now();
++		uint64_t dispatchCount = 0;
+ #endif
+ 		m_context.m_State.cycleQuota = cycles;
+ #ifdef DEBUGGER_INCLUDED
+@@ -107,8 +108,17 @@
+ 			block = Ps2webVerifyBlock(address, block); // PS2WEB(JIT-04 v2): speculative-block safety
+ #endif
+ 			block->Execute();
+-			g_ps2webDispatches.fetch_add(1, std::memory_order_relaxed); // PS2WEB(F3)
+-		}
++#ifdef __EMSCRIPTEN__
++			++dispatchCount;
++#else
++			g_ps2webDispatches.fetch_add(1, std::memory_order_relaxed);
++#endif
++		}
++#ifdef __EMSCRIPTEN__
++		// This is telemetry only: publish the same count per execution slice
++		// instead of an atomic read-modify-write on every emulated block.
++		if(dispatchCount != 0) g_ps2webDispatches.fetch_add(dispatchCount, std::memory_order_relaxed);
++#endif
+ 		m_context.m_State.nHasException &= ~MIPS_EXCEPTION_STATUS_QUOTADONE;
+ #ifdef __EMSCRIPTEN__
+ 		if(m_ps2webExecNs) *m_ps2webExecNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _ps2webT0).count();

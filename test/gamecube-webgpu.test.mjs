@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createGameCubeBridge, decodeRamReply } from '../patches/gamecube-webgpu-bridge.mjs';
+import { createGameCubeBridge, decodeRamReply } from '../patches/gamecube/gamecube-webgpu-bridge.mjs';
 
 const names = ['A', 'B', 'X', 'Y', 'Z', 'Start', 'L', 'R', 'DU', 'DD', 'DL', 'DR',
   'MU', 'MD', 'ML', 'MR', 'CU', 'CD', 'CL', 'CR', 'LA', 'RA'];
@@ -72,8 +72,8 @@ test('headless GameCube client uses a caller canvas, streams a Blob and flushes 
   await writeFile(join(dir, 'package.json'), '{"type":"module"}');
   const module = (name, code) => writeFile(join(dir, name), code);
   await Promise.all([
-    copyFile(new URL('../patches/gamecube-webgpu-runtime.mjs', import.meta.url), join(dir, 'web/runtime.js')),
-    copyFile(new URL('../patches/gamecube-webgpu-bridge.mjs', import.meta.url), join(dir, 'web/retrokit-bridge.js')),
+    copyFile(new URL('../patches/gamecube/gamecube-webgpu-runtime.mjs', import.meta.url), join(dir, 'web/runtime.js')),
+    copyFile(new URL('../patches/gamecube/gamecube-webgpu-bridge.mjs', import.meta.url), join(dir, 'web/retrokit-bridge.js')),
     module('web/shared.js', 'export const CORE_STATE=148,PAD=0,GPU_CAPS=200,ABORT_WAIT=212,SW_ACK=208,FRAMES_DONE=196; export const PAD_INPUTS=' + JSON.stringify(names)),
     module('web/gpu.js', 'export async function initGPU(){return {dualSrc:true}}; export class GpuRenderer { constructor(_, canvas) { canvas.renderAttached=true; } frame(){} destroy(){} }'),
     module('audio/audio.js', 'export function attachAudio(){} export function detachAudio(){} export function unlockAudio(){}'),

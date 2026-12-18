@@ -44,7 +44,7 @@ jobs:
           git -C retroarch fetch --depth 1 origin 677d663b1c7cf982018f75ad91edba1102614a90
           git -C retroarch checkout -q --detach FETCH_HEAD
           cd retroarch
-          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+          git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile azahar (libretro)
         run: |
@@ -55,8 +55,8 @@ jobs:
           git -C core-src submodule update --init --recursive --depth 1
           sed -i 's/add_library(azahar_libretro SHARED/add_library(azahar_libretro STATIC/' core-src/src/citra_libretro/CMakeLists.txt
           echo 'extern "C" char* EmulatorJSShowKeyboard(const char*, int, int) { return nullptr; }' >> core-src/src/citra_libretro/citra_libretro.cpp
-          (cd core-src && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-pica-core-web.patch" && git apply --ignore-whitespace "${{ github.workspace }}/patches/azahar-shader-interpreter-web.patch")
-          git -C core-src apply "${{ github.workspace }}/patches/azahar-webgl2.patch"
+          (cd core-src && git apply --ignore-whitespace "${{ github.workspace }}/patches/3ds/azahar-pica-core-web.patch" && git apply --ignore-whitespace "${{ github.workspace }}/patches/3ds/azahar-shader-interpreter-web.patch")
+          git -C core-src apply "${{ github.workspace }}/patches/3ds/azahar-webgl2.patch"
           mkdir -p core-src/build-emscripten
           cd core-src/build-emscripten
           emcmake cmake .. \

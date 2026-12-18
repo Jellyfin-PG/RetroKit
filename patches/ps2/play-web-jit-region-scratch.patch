@@ -1,0 +1,209 @@
+--- a/Source/GenericMipsExecutor.h
++++ b/Source/GenericMipsExecutor.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ #ifdef __EMSCRIPTEN__
++#include <algorithm>
++#include <array>
+ #include <chrono>
+ #include <atomic>
+ #endif
+@@ -19,6 +21,8 @@
+ #include "Jitter_CodeGen_Wasm.h"
+ #include "MemStream.h"
+ extern std::atomic<uint32_t> g_ps2webExecMismatches; // PS2WEB(F3 W2.2b.2a)
++extern std::atomic<bool> g_retrokitCaptureCpuTiming;
++extern std::atomic<uint64_t> g_retrokitRegionLinkNs;
+ extern std::atomic<uint32_t> g_ps2webBatchSkipped;   // PS2WEB(JIT-04)
+ extern std::atomic<int32_t>  g_ps2webBatchMode;      // PS2WEB(JIT-04): 0=off(upstream) 2=region batching
+ extern thread_local bool     g_ps2webDeferModule;   // PS2WEB(JIT-04 v2)
+@@ -417,19 +421,24 @@
+ 	void Ps2webPartitionRegion(uint32 startAddress)
+ 	{
+ 		struct REGION_BLOCK { uint32 start; uint32 end; uint32 branch; };
+-		std::vector<REGION_BLOCK> region;
+-		std::vector<uint32> worklist;
+-		std::set<uint32> seen;
+-		worklist.push_back(startAddress);
+-
+-		while(!worklist.empty() && (region.size() < PS2WEB_REGION_SIZE))
+-		{
+-			uint32 address = worklist.front();
+-			worklist.erase(worklist.begin()); //breadth-first: stay close to the hot path
++		// At most two queued edges per accepted block, plus the entry point.
++		// Preserve breadth-first order without heap allocation or moving the queue.
++		constexpr auto maxEdges = 1 + 2 * PS2WEB_REGION_SIZE;
++		std::array<REGION_BLOCK, PS2WEB_REGION_SIZE> region;
++		std::array<uint32, maxEdges> worklist;
++		std::array<uint32, maxEdges> seen;
++		size_t regionCount = 0, head = 0, tail = 1, seenCount = 0;
++		worklist[0] = startAddress;
++
++		while(head != tail && regionCount < PS2WEB_REGION_SIZE)
++		{
++			const uint32 address = worklist[head++];
+ 			if(address == MIPS_INVALID_PC) continue;
+ 			if((address & 0x3) != 0) continue;          //never speculate on unaligned garbage
+ 			if(address > m_maxAddress) continue;
+-			if(!seen.insert(address).second) continue;
++			const auto seenEnd = seen.begin() + seenCount;
++			if(std::find(seen.begin(), seenEnd, address) != seenEnd) continue;
++			seen[seenCount++] = address;
+ 			if(!FindBlockStartingAt(address)->IsEmpty()) continue; //already compiled
+ 
+ 			uint32 endAddress = MIPS_INVALID_PC;
+@@ -438,42 +447,53 @@
+ 			if((endAddress - address) > MAX_BLOCK_SIZE) continue;
+ 			if(endAddress > m_maxAddress) continue;
+ 
+-			region.push_back({address, endAddress, branchAddress});
+-			worklist.push_back((endAddress + 4) & m_addressMask); //fall-through
++			region[regionCount++] = {address, endAddress, branchAddress};
++			worklist[tail++] = (endAddress + 4) & m_addressMask; //fall-through
+ 			if(branchAddress != MIPS_INVALID_PC)
+ 			{
+-				worklist.push_back(branchAddress & m_addressMask); //direct branch target
+-			}
+-		}
+-
+-		if(region.empty()) return;
++				worklist[tail++] = branchAddress & m_addressMask; //direct branch target
++			}
++		}
++
++		if(regionCount == 0) return;
+ 
+ 		//Compile every block of the region WITHOUT allocating a module for any of them.
+ 		g_ps2webDeferModule = true;
+-		for(const auto& regionBlock : region)
+-		{
++		for(size_t i = 0; i < regionCount; ++i)
++		{
++			const auto& regionBlock = region[i];
+ 			CreateBlock(regionBlock.start, regionBlock.end);
+ 		}
+ 		g_ps2webDeferModule = false;
+ 
+ 		//Collect the blocks that actually need a function (a cached/dedup'd block already has one).
+-		std::vector<CBasicBlock*> pending;
+-		for(const auto& regionBlock : region)
+-		{
++		std::array<CBasicBlock*, PS2WEB_REGION_SIZE> pending;
++		size_t pendingCount = 0;
++		for(size_t i = 0; i < regionCount; ++i)
++		{
++			const auto& regionBlock = region[i];
+ 			auto block = FindBlockStartingAt(regionBlock.start);
+ 			if(block->IsEmpty()) continue;
+ 			if(block->Ps2webGetModuleBytes().empty()) continue; //dedup'd: shares another module
+ 			if(block->GetWasmTableIndex() != 0) continue;       //already has a function
+-			pending.push_back(block);
+-		}
+-
+-		Ps2webMaterializeRegion(pending);
++			pending[pendingCount++] = block;
++		}
++
++		if(pendingCount != 0)
++		{
++			const bool captureTiming = g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed);
++			const auto start = captureTiming ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++			Ps2webMaterializeRegion(pending.data(), pendingCount);
++			if(captureTiming)
++				g_retrokitRegionLinkNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
++		}
+ 
+ 		//Every block of the region is executable now: register it in BOTH dispatch maps. This must
+ 		//cover dedup'd blocks too (they never pass through the materializer, since they already
+ 		//carry a function copied from another block) or they would be missing from the map.
+-		for(const auto& regionBlock : region)
+-		{
++		for(size_t i = 0; i < regionCount; ++i)
++		{
++			const auto& regionBlock = region[i];
+ 			auto block = FindBlockStartingAt(regionBlock.start);
+ 			if(block->IsEmpty()) continue;
+ 			uint32 tableIndex = block->GetWasmTableIndex();
+@@ -498,17 +518,17 @@
+ 	}
+ 
+ 	//Fold N compiled-but-module-less blocks into ONE wasm module and hand each its function.
+-	void Ps2webMaterializeRegion(const std::vector<CBasicBlock*>& pending)
+-	{
+-		if(pending.empty()) return;
+-
+-		std::vector<CBasicBlock*> folded;
+-		if(pending.size() >= 2)
++	void Ps2webMaterializeRegion(CBasicBlock* const* pending, size_t pendingCount)
++	{
++		std::array<CBasicBlock*, PS2WEB_REGION_SIZE> folded;
++		size_t foldedCount = 0;
++		if(pendingCount >= 2)
+ 		{
+ 			CWasmModuleBuilder builder;
+ 			Jitter::CWasmFunctionRegistry::AddCanonicalFunctionTypes(builder);
+-			for(auto* block : pending)
+-			{
++			for(size_t i = 0; i < pendingCount; ++i)
++			{
++				auto* block = pending[i];
+ 				CWasmModuleBuilder::FunctionCode body;
+ 				const auto& moduleBytes = block->Ps2webGetModuleBytes();
+ 				if(!CWasmModuleBuilder::ExtractSingleFunctionBody(
+@@ -518,18 +538,18 @@
+ 					continue;
+ 				}
+ 				builder.AddRawFunctionBody(std::move(body));
+-				folded.push_back(block);
+-			}
+-
+-			if(folded.size() >= 2)
++				folded[foldedCount++] = block;
++			}
++
++			if(foldedCount >= 2)
+ 			{
+ 				Framework::CMemStream stream;
+ 				builder.WriteModule(stream);
+ 				auto functions = CMemoryFunction::CreateBatch(stream.GetBuffer(), stream.GetSize(),
+-				                                              static_cast<uint32>(folded.size()));
+-				if(functions.size() == folded.size())
++				                                              static_cast<uint32>(foldedCount));
++				if(functions.size() == foldedCount)
+ 				{
+-					for(uint32 i = 0; i < folded.size(); i++)
++					for(uint32 i = 0; i < foldedCount; i++)
+ 					{
+ 						Ps2webGiveFunction(folded[i], std::move(functions[i]));
+ 					}
+@@ -542,8 +562,9 @@
+ 
+ 		//Fallback / single-block region: give each block its own module, upstream-style. A block
+ 		//with no function would be a guaranteed trap, so this path must never be skipped.
+-		for(auto* block : pending)
+-		{
++		for(size_t i = 0; i < pendingCount; ++i)
++		{
++			auto* block = pending[i];
+ 			if(block->GetWasmTableIndex() != 0) continue;
+ 			const auto& moduleBytes = block->Ps2webGetModuleBytes();
+ 			if(moduleBytes.empty()) continue;
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -306,6 +306,8 @@
+ // PS2WEB(FASE 0 / PROFILE-DBZ): frame-time breakdown. Counters are cumulative nanoseconds; exposed
+ // here as cumulative MILLISECONDS. The overlay diffs successive reads to get a per-interval share.
+ extern std::atomic<bool> g_retrokitCaptureCpuTiming;
++std::atomic<uint64_t> g_retrokitRegionLinkNs{0};
++double retrokitGetRegionLinkMs() { return g_retrokitRegionLinkNs.load(std::memory_order_relaxed) / 1e6; }
+ void retrokitSetCpuTiming(bool enabled) { g_retrokitCaptureCpuTiming.store(enabled, std::memory_order_relaxed); }
+ bool retrokitGetCpuTiming() { return g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed); }
+ double getEeExecMs() { return g_ps2webEeExecNs.load() / 1e6; }
+@@ -398,6 +400,7 @@
+ 	function("getEeExecMs", &getEeExecMs);
+ 	function("retrokitSetCpuTiming", &retrokitSetCpuTiming);
+ 	function("retrokitGetCpuTiming", &retrokitGetCpuTiming);
++	function("retrokitGetRegionLinkMs", &retrokitGetRegionLinkMs);
+ 	function("getVuExecMs", &getVuExecMs);
+ 	function("getIopExecMs", &getIopExecMs); // PS2WEB(15)
+ 	function("getSpuMs", &getSpuMs);

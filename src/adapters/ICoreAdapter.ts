@@ -2,6 +2,7 @@ import type {
   CoreAssetPaths,
   CoreCapabilities,
   CoreOptionDefinition,
+  FrameMetrics,
   GameLoadOptions,
 } from '../core/types';
 
@@ -64,6 +65,12 @@ export interface ICoreAdapter {
   rawGetSram(): Promise<Uint8Array | Record<string, Uint8Array> | null>;
   rawSetSram(data: Uint8Array | Record<string, Uint8Array>): Promise<boolean>;
   rawFlushSram(): Promise<void>;
+  /**
+   * Optional committed save revision. Return undefined if no reliable revision
+   * is available. A nonnegative safe integer must change whenever rawGetSram()
+   * would return changed save data for this adapter.
+   */
+  rawGetSramRevision?(): number | undefined;
   getSramPath(): string;
 
   // Core Options
@@ -86,5 +93,6 @@ export interface ICoreAdapter {
   rawSetVolume(volume: number): void;
   rawSetSpeed(ratio: number): void;
   rawGetFps(): number;
+  rawGetFrameMetrics?(): FrameMetrics;
   getCanvas(): HTMLCanvasElement;
 }

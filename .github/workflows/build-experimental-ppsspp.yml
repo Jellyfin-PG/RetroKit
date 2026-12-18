@@ -26,7 +26,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
           cd retroarch
-          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+          git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile core (ppsspp)
         env:
@@ -34,7 +34,7 @@ jobs:
         run: |
           CORE_REPO="https://github.com/EmulatorJS/ppsspp.git"
           CORE_REF="fa917ebd212e083912d742c830eecb242b6a98ae"
-          CORE_PATCH="ppsspp-wasm-texture-decode.patch"
+          CORE_PATCH="psp/ppsspp-wasm-texture-decode.patch"
 
           git init -q core-src
           git -C core-src remote add origin "$CORE_REPO"

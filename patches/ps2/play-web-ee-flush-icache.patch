@@ -1,0 +1,18 @@
+--- a/Source/ee/PS2OS.cpp
++++ b/Source/ee/PS2OS.cpp
+@@ -2881,6 +2881,15 @@
+ void CPS2OS::sc_FlushCache()
+ {
+ 	FRAMEWORK_MAYBE_UNUSED uint32 operationType = m_ee.m_State.nGPR[SC_PARAM0].nV[0];
++#ifdef __EMSCRIPTEN__
++	// FlushCache(2) invalidates I-cache; (3) invalidates both caches. The
++	// web JIT cannot rely on native write-protected code pages. Drop the
++	// compiled EE code when the guest installs or overlays instructions.
++	if(operationType == 2 || operationType == 3)
++	{
++		m_ee.m_executor->Reset();
++	}
++#endif
+ }
+ 
+ //70

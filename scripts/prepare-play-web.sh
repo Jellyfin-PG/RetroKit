@@ -2,6 +2,7 @@
 # Use the same native web frontend and patch ordering as PS2WEB's CI.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+patch_dir="$root/patches/ps2"
 overlay="$(cd "$1" && pwd)"
 play="$2"
 upstream="$(tr -d '\r\n' < "$overlay/UPSTREAM.lock")"
@@ -26,9 +27,24 @@ done
 for patch in "$overlay"/patches/codegen/*.patch; do
   git -C "$play/deps/CodeGen" apply --index "$patch"
 done
+# Apply only the last working release stack. Scratch branches and experiments are not inputs.
+while read -r target mode patch extra; do
+  [[ -n "$target" && "$target" != \#* ]] || continue
+  [[ -z "$extra" && "$patch" =~ ^play-web-[a-z0-9-]+\.patch$ ]]
+  case "$target" in
+    play) repo="$play" ;;
+    codegen) repo="$play/deps/CodeGen" ;;
+    *) echo "Invalid Play! patch target: $target" >&2; exit 1 ;;
+  esac
+  case "$mode" in
+    strict) git -C "$repo" apply "$patch_dir/$patch" ;;
+    ignore-space-change) git -C "$repo" apply --ignore-space-change "$patch_dir/$patch" ;;
+    *) echo "Invalid Play! patch mode: $mode" >&2; exit 1 ;;
+  esac
+done < <(tr -d '\r' < "$patch_dir/play-web-release.series")
 # The shared RetroArch patch targets Makefile.emscripten and runloop.c. The
 # standalone Play! frontend needs equivalent hooks in its own binding layer.
-cp "$root/patches/play-web-retrokit.h" "$play/Source/ui_js/RetroKitBridge.h"
+cp "$patch_dir/play-web-retrokit.h" "$play/Source/ui_js/RetroKitBridge.h"
 "${PYTHON:-python3}" - "$play" <<'PY'
 from pathlib import Path
 import sys

@@ -1,0 +1,51 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -423,6 +423,11 @@
+ 	Framework::OpenGl::CVertexArray m_presentVertexArray;
+ 	GLint m_presentTextureUniform = -1;
+ 	GLint m_presentTexCoordScaleUniform = -1;
++#ifdef __EMSCRIPTEN__
++	float m_presentLastU = 0;
++	float m_presentLastV = 0;
++	bool m_presentScaleValid = false;
++#endif
+ 
+ 	Framework::OpenGl::ProgramPtr m_copyToFbProgram;
+ 	Framework::OpenGl::CTexture m_copyToFbTexture;
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -243,11 +243,20 @@
+ 
+ 		glUseProgram(*m_presentProgram);
+ 
++		assert(m_presentTexCoordScaleUniform != -1);
++#ifdef __EMSCRIPTEN__
++		if(!m_presentScaleValid || m_presentLastU != u1 || m_presentLastV != v1)
++		{
++			glUniform2f(m_presentTexCoordScaleUniform, u1, v1);
++			m_presentLastU = u1;
++			m_presentLastV = v1;
++			m_presentScaleValid = true;
++		}
++#else
+ 		assert(m_presentTextureUniform != -1);
+ 		glUniform1i(m_presentTextureUniform, 0);
+-
+-		assert(m_presentTexCoordScaleUniform != -1);
+ 		glUniform2f(m_presentTexCoordScaleUniform, u1, v1);
++#endif
+ 
+ 		BindDrawVertices(m_presentVertexBuffer, m_presentVertexArray);
+ 
+@@ -333,6 +342,11 @@
+ 	m_presentVertexArray = GeneratePresentVertexArray();
+ 	m_presentTextureUniform = glGetUniformLocation(*m_presentProgram, "g_texture");
+ 	m_presentTexCoordScaleUniform = glGetUniformLocation(*m_presentProgram, "g_texCoordScale");
++#ifdef __EMSCRIPTEN__
++	glUseProgram(*m_presentProgram);
++	glUniform1i(m_presentTextureUniform, 0);
++	m_presentScaleValid = false;
++#endif
+ 
+ 	m_copyToFbProgram = GenerateCopyToFbProgram();
+ 	m_copyToFbTexture = Framework::OpenGl::CTexture::Create();

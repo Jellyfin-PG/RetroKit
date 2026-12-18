@@ -1,3 +1,4 @@
+import { GAMECUBE_CAPABILITIES } from '../adapters/GameCubeAdapter';
 import type { ICoreAdapter } from '../adapters/ICoreAdapter';
 import type { CoreMetadata } from './types';
 
@@ -22,17 +23,29 @@ export class CoreRegistry {
       extensions: ['iso', 'bin', 'cso', 'chd', 'isz', 'elf'],
       needsThreads: true,
       capabilities: {
-        saveStates: false,
+        saveStates: true,
+        pause: false,
         sram: true,
-        cheats: true,
+        cheats: false,
         coreOptions: true,
-        multiDisc: true,
+        multiDisc: false,
         shaders: false,
         rewind: false,
-        variableSpeed: true,
+        variableSpeed: false,
         maxPlayers: 2,
         pointer: false,
       },
+    });
+
+    this.registerCore({
+      id: 'dolphin',
+      name: 'Dolphin (GameCube WebGPU)',
+      system: 'gamecube',
+      family: 'dolphin',
+      extensions: ['gcm', 'rvz', 'gcz', 'wia', 'dol', 'iso', 'ciso', 'elf'],
+      needsThreads: true,
+      needsWebGPU: true,
+      capabilities: { ...GAMECUBE_CAPABILITIES },
     });
 
     this.registerCore({
@@ -2454,6 +2467,11 @@ export class CoreRegistry {
       case 'playstation2':
       case 'sony-playstation-2':
         return 'ps2';
+      case 'gc':
+      case 'gcn':
+      case 'dolphin':
+      case 'nintendo-gamecube':
+        return 'gamecube';
       case 'snes':
       case 'sfc':
       case 'super-nintendo':

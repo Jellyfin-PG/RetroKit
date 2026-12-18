@@ -1,0 +1,15 @@
+--- a/src/Jitter_Optimize.cpp
++++ b/src/Jitter_Optimize.cpp
+@@ -1510,6 +1510,12 @@
+ 	    versionedStatementList.statements.end() != outerStatementIterator; ++outerStatementIterator)
+ 	{
+ 		auto& outerStatement(*outerStatementIterator);
++#ifdef __EMSCRIPTEN__
++		// Native call results can be ignored in registers. A Wasm call leaves
++		// its result on the operand stack, and OP_RETVAL consumes it with
++		// local.set even when the guest discards the returned value.
++		if(outerStatement.op == OP_RETVAL) continue;
++#endif
+ 		const auto& symbolRef(outerStatement.dst);
+ 
+ 		CSymbol* candidate = nullptr;

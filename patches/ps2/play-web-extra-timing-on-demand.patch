@@ -1,0 +1,75 @@
+--- a/Source/GenericMipsExecutor.h
++++ b/Source/GenericMipsExecutor.h
+@@ -96,7 +96,8 @@
+ 		// PS2WEB(15): optional host-time accounting for this executor (set for the IOP from Main.cpp;
+ 		// the EE is timed in CPS2VM::UpdateEe). steady_clock read only when armed.
+ 		std::chrono::steady_clock::time_point _ps2webT0;
+-		if(m_ps2webExecNs) _ps2webT0 = std::chrono::steady_clock::now();
++		const bool timeIop = m_ps2webExecNs && g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed);
++		if(timeIop) _ps2webT0 = std::chrono::steady_clock::now();
+ 		uint64_t dispatchCount = 0;
+ #endif
+ 		m_context.m_State.cycleQuota = cycles;
+@@ -125,7 +126,9 @@
+ #endif
+ 		m_context.m_State.nHasException &= ~MIPS_EXCEPTION_STATUS_QUOTADONE;
+ #ifdef __EMSCRIPTEN__
+-		if(m_ps2webExecNs) *m_ps2webExecNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _ps2webT0).count();
++		if(timeIop)
++			m_ps2webExecNs->fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _ps2webT0).count(),
++			                         std::memory_order_relaxed);
+ #endif
+ #ifdef DEBUGGER_INCLUDED
+ 		if(m_context.m_State.nHasException == MIPS_EXCEPTION_BREAKPOINT)
+--- a/Source/iop/Iop_SpuBase.cpp
++++ b/Source/iop/Iop_SpuBase.cpp
+@@ -717,13 +717,21 @@
+ #ifdef __EMSCRIPTEN__
+ #include <chrono>
+ #include <atomic>
++extern std::atomic<bool> g_retrokitCaptureCpuTiming;
+ extern std::atomic<uint64_t> g_ps2webSpuNs; // PS2WEB(15): host time in SPU synthesis (both cores)
+ namespace
+ {
+ 	struct Ps2webSpuTimer
+ 	{
+-		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+-		~Ps2webSpuTimer() { g_ps2webSpuNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); }
++		const bool enabled = g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed);
++		const std::chrono::steady_clock::time_point t0 =
++		    enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++		~Ps2webSpuTimer()
++		{
++			if(enabled)
++				g_ps2webSpuNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
++				                    std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
++		}
+ 	};
+ }
+ #endif
+--- a/Source/FrameLimiter.cpp
++++ b/Source/FrameLimiter.cpp
+@@ -4,13 +4,21 @@
+ #if defined(__EMSCRIPTEN__)
+ int g_ps2webLimiterMode = 1; // PS2WEB(15): 0 = upstream sleep-after-work, 1 = absolute deadline (default)
+ #include <atomic>
++extern std::atomic<bool> g_retrokitCaptureCpuTiming;
+ extern std::atomic<uint64_t> g_ps2webLimiterNs; // PS2WEB(15): host time spent in EndFrame (sleep + spin)
+ namespace
+ {
+ 	struct Ps2webLimTimer
+ 	{
+-		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+-		~Ps2webLimTimer() { g_ps2webLimiterNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); }
++		const bool enabled = g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed);
++		const std::chrono::steady_clock::time_point t0 =
++		    enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++		~Ps2webLimTimer()
++		{
++			if(enabled)
++				g_ps2webLimiterNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
++				                    std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
++		}
+ 	};
+ }
+ #endif

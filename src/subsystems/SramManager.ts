@@ -83,15 +83,34 @@ export class SramManager implements ISramManager {
 
   private _startDirtyWatchdog(): void {
     let polling = false;
+    let observedAdapter: ICoreAdapter | null = null;
+    let observedRevision: number | undefined;
     // Periodically checks if the core's in-memory SRAM has changed (dirty detection)
     const timer = setInterval(async () => {
       if (polling) return;
       const adapter = this._getAdapter();
       if (!adapter || !adapter.capabilities.sram) return;
 
+      const sample = adapter.rawGetSramRevision?.();
+      const revision =
+        sample !== undefined && Number.isSafeInteger(sample) && sample >= 0
+          ? sample
+          : undefined;
+      if (
+        revision !== undefined &&
+        observedAdapter === adapter &&
+        revision === observedRevision
+      )
+        return;
+
       polling = true;
       try {
         const current = await adapter.rawGetSram();
+        if (this._getAdapter() !== adapter || this._pollTimer === null) return;
+        if (current) {
+          observedAdapter = adapter;
+          observedRevision = revision;
+        }
         if (current && this._hasChanged(this._lastData, current)) {
           this._isDirty = true;
           this._lastData = this._cloneSramSnapshot(current);

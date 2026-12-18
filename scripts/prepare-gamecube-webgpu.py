@@ -6,7 +6,7 @@ import shutil
 import sys
 
 source = Path(sys.argv[1])
-overlay = Path(__file__).resolve().parent.parent / "patches"
+overlay = Path(__file__).resolve().parent.parent / "patches" / "gamecube"
 
 def replace(text, old, new):
     if text.count(old) != 1:

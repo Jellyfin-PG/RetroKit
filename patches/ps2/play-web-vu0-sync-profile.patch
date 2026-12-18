@@ -1,0 +1,67 @@
+--- a/Source/ee/Ee_SubSystem.cpp
++++ b/Source/ee/Ee_SubSystem.cpp
+@@ -1,4 +1,13 @@
+ #include "Ee_SubSystem.h"
++#if defined(__EMSCRIPTEN__)
++#include <atomic>
++#include <chrono>
++extern std::atomic<bool> g_retrokitCaptureCpuTiming;
++std::atomic<uint64_t> g_retrokitVu0SyncCalls{0};
++std::atomic<uint64_t> g_retrokitVu0SyncSamples{0};
++std::atomic<uint64_t> g_retrokitVu0SyncSampleNs{0};
++#endif
++
+ #include "EeExecutor.h"
+ #include "VuExecutor.h"
+ #include "AppConfig.h"
+@@ -267,7 +276,28 @@
+ 			if(m_EE.m_State.callMsEnabled)
+ 			{
+ 				//We are in callMs mode
++#if defined(__EMSCRIPTEN__)
++				// This synchronous VU0 work otherwise appears in the EE timer.
++				// Sample only on request and avoid two host clocks per handoff.
++				bool sample = false;
++				if(g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed))
++				{
++					g_retrokitVu0SyncCalls.fetch_add(1, std::memory_order_relaxed);
++					static thread_local uint32_t phase = 0xBAD5EEDu;
++					phase = phase * 1664525u + 1013904223u;
++					sample = (phase >> 28) == 0;
++				}
++				using Clock = std::chrono::steady_clock;
++				const auto before = sample ? Clock::now() : Clock::time_point{};
++#endif
+ 				m_vpu0->ExecuteMicroProgram(m_EE.m_State.callMsAddr);
++#if defined(__EMSCRIPTEN__)
++				if(sample)
++				{
++					g_retrokitVu0SyncSampleNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count(), std::memory_order_relaxed);
++					g_retrokitVu0SyncSamples.fetch_add(1, std::memory_order_relaxed);
++				}
++#endif
+ 				m_EE.m_State.nHasException = MIPS_EXCEPTION_NONE;
+ 			}
+ 			break;
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -302,6 +302,9 @@
+ // PS2WEB(FASE 0 / PROFILE-DBZ): frame-time breakdown accumulators (cumulative ns) + VU block count.
+ extern std::atomic<uint64_t> g_ps2webEeExecNs;
+ extern std::atomic<uint64_t> g_ps2webVuExecNs;
++extern std::atomic<uint64_t> g_retrokitVu0SyncCalls;
++extern std::atomic<uint64_t> g_retrokitVu0SyncSamples;
++extern std::atomic<uint64_t> g_retrokitVu0SyncSampleNs;
+ extern std::atomic<uint64_t> g_ps2webIopExecNs; // PS2WEB(15)
+ extern std::atomic<uint64_t> g_ps2webSpuNs;
+ extern std::atomic<uint64_t> g_ps2webLimiterNs;
+@@ -452,6 +455,9 @@
+ 	function("retrokitGetCpuTiming", &retrokitGetCpuTiming);
+ 	function("retrokitGetRegionLinkMs", &retrokitGetRegionLinkMs);
+ 	function("getVuExecMs", &getVuExecMs);
++	function("retrokitGetVu0SyncCalls", +[]() { return static_cast<double>(g_retrokitVu0SyncCalls.load(std::memory_order_relaxed)); });
++	function("retrokitGetVu0SyncSamples", +[]() { return static_cast<double>(g_retrokitVu0SyncSamples.load(std::memory_order_relaxed)); });
++	function("retrokitGetVu0SyncSampleMs", +[]() { return g_retrokitVu0SyncSampleNs.load(std::memory_order_relaxed) / 1e6; });
+ 	function("getIopExecMs", &getIopExecMs); // PS2WEB(15)
+ 	function("getSpuMs", &getSpuMs);
+ 	function("getLimiterMs", &getLimiterMs);

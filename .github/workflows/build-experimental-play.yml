@@ -55,34 +55,9 @@ jobs:
 
       - name: Verify and stage Play! runtime
         run: |
-          output=play-src/build_cmake/build/wasm-ninja/Source/ui_js
-          build="$output/Release"
-          if [ ! -s "$build/Play.wasm" ]; then
-            build="$output"
-          fi
-          mkdir -p dist-play
-          test -s "$build/Play.js"
-          test -s "$build/Play.wasm"
-          node --input-type=module --check < "$build/Play.js"
-          node - "$build/Play.wasm" <<'NODE'
-          const fs = require('node:fs');
-          const binary = fs.readFileSync(process.argv[2]);
-          new WebAssembly.Module(binary);
-          for (const name of ['retrokitGetRamPointer', 'retrokitGetRamSize',
-                              'retrokitBeginState', 'retrokitPollState', 'retrokitGetMemoryCardPath', 'retrokitDiscWorkerProtocol',
-                              'retrokitEePairFused', 'retrokitEePairBuilds',
-                              'retrokitSetButton', 'retrokitSetAxis', 'retrokitResetInput']) {
-            if (!binary.includes(Buffer.from(name + '\0'))) {
-              throw new Error('Missing Play! binding: ' + name);
-            }
-          }
-          NODE
-          cp "$build/Play.js" "$build/Play.wasm" dist-play/
-          cp "$build/Play.js.symbols" dist-play/
-          if [ -s "$build/Play.worker.js" ]; then
-            cp "$build/Play.worker.js" dist-play/
-          fi
-          printf 'ps2web=%s\nplay=%s\nemsdk=%s\n' "$PS2WEB_REF" "$(git -C play-src rev-parse HEAD)" "$EMSDK_VERSION" > dist-play/build-info.txt
+          export PLAY_SRC_SHA="$(git -C play-src rev-parse HEAD)"
+          export PLAY_CODEGEN_SHA="$(git -C play-src/deps/CodeGen rev-parse HEAD)"
+          node scripts/stage-play-web.mjs play-src/build_cmake/build/wasm-ninja/Source/ui_js dist-play --require-symbols
 
       - uses: actions/upload-artifact@v4
         with:

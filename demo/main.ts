@@ -1,4 +1,11 @@
-import { RetroKit } from '../src/index';
+import { CoreRegistry, RetroKit } from '../src/index';
+import {
+  type DemoCard,
+  decodeCard,
+  encodeCard,
+  readSave,
+  writeSave,
+} from './save-storage';
 
 const canvas = (document.getElementById('canvas') ||
   document.getElementById('emu-canvas')) as HTMLCanvasElement;
@@ -32,6 +39,56 @@ const emu = new RetroKit({
   debug: true,
 });
 (window as any).emu = emu;
+const saveStatus = document.getElementById('save-operation-status');
+let activeSaveKey: string | null = null;
+let openingSaveKey: string | null = null;
+let transientSlot: Uint8Array | null = null;
+
+function reportSave(message: string) {
+  if (saveStatus) saveStatus.textContent = message;
+  log(message);
+}
+
+async function loadUploadedGame(
+  file: File,
+  options: NonNullable<Parameters<typeof emu.load>[1]>,
+) {
+  const key = JSON.stringify([
+    'file',
+    file.name,
+    file.size,
+    options.system || 'auto',
+  ]);
+  let initialSram: DemoCard | undefined;
+  try {
+    initialSram = await readSave<DemoCard>(`card:${key}`);
+  } catch {
+    reportSave('Browser save storage could not be read.');
+  }
+  openingSaveKey = key;
+  try {
+    const selected = assetUrlInput?.value.trim();
+    const local = selected === '/libretro-cores' || !selected;
+    const core = options.core
+      ? CoreRegistry.getCore(options.core)
+      : CoreRegistry.resolveCoreFromFileName(file.name, options.system);
+    const standalone =
+      core?.family === 'play'
+        ? '/standalone/play'
+        : core?.family === 'dolphin'
+          ? '/standalone/gamecube'
+          : undefined;
+    await emu.load(file, {
+      ...options,
+      initialSram,
+      ...(local && standalone && { coresDirectory: standalone }),
+    });
+    if (initialSram)
+      reportSave('Restored the browser-saved memory card / SRAM.');
+  } finally {
+    openingSaveKey = null;
+  }
+}
 
 assetUrlInput?.addEventListener('input', () => {
   if (assetUrlInput.value) {
@@ -57,13 +114,25 @@ renderCapabilities();
 
 // Event hooks
 emu.on('ready', ({ core, gameId }) => {
+  activeSaveKey = openingSaveKey ?? JSON.stringify([core, gameId]);
+  transientSlot = null;
+  if (saveStatus)
+    saveStatus.textContent =
+      'Ready. Save state or save the in-game memory card.';
   coreBadge.textContent = core.toUpperCase();
+  statsHud.textContent = 'FPS: --';
   log(`Game loaded: "${gameId}" running on [${core}]`);
   renderCapabilities();
 });
 
-emu.on('fps', ({ fps }) => {
-  statsHud.textContent = `FPS: ${fps.toFixed(1)}`;
+emu.on('fps', ({ fps, vblanksPerSecond, targetVblanksPerSecond }) => {
+  const isPlay = coreBadge.textContent === 'PLAY';
+  const frameRate = Number.isFinite(fps) ? fps.toFixed(1) : '--';
+  const speed =
+    vblanksPerSecond !== undefined && targetVblanksPerSecond !== undefined
+      ? ` · PS2 speed: ${Math.round((100 * vblanksPerSecond) / targetVblanksPerSecond)}%`
+      : '';
+  statsHud.textContent = `${isPlay ? 'Presented FPS' : 'FPS'}: ${frameRate}${speed}`;
 });
 
 let activePatchFile: File | null = null;
@@ -72,9 +141,15 @@ emu.on('sramModified', () => {
   log('Battery SRAM updated by in-game progress (dirty-sync triggered).');
 });
 
-emu.on('pause', () => log('Emulation paused.'));
+emu.on('pause', () => {
+  statsHud.textContent = 'FPS: -- (paused)';
+  log('Emulation paused.');
+});
 emu.on('resume', () => log('Emulation resumed.'));
-emu.on('stop', () => log('Emulation stopped (SRAM committed).'));
+emu.on('stop', () => {
+  statsHud.textContent = 'FPS: --';
+  log('Emulation stopped (SRAM committed).');
+});
 emu.on('romPatched', ({ format, originalSize, patchedSize }) => {
   log(
     `[ROM Patcher] Applied ${format} patch in-memory (${(originalSize / 1024).toFixed(1)} KB -> ${(patchedSize / 1024).toFixed(1)} KB).`,
@@ -453,7 +528,7 @@ document.getElementById('file-input')?.addEventListener('change', async (e) => {
   }
 
   try {
-    await emu.load(primaryFile, {
+    await loadUploadedGame(primaryFile, {
       fileName: primaryFile.name,
       system: selectedSystem,
       additionalFiles: additionalFiles.length > 0 ? additionalFiles : undefined,
@@ -504,7 +579,7 @@ if (viewportContainer) {
       `Dropped file: ${primaryFile.name} (${(primaryFile.size / 1024).toFixed(1)} KB)...`,
     );
     try {
-      await emu.load(primaryFile, {
+      await loadUploadedGame(primaryFile, {
         fileName: primaryFile.name,
         system: selectedSystem,
         additionalFiles:
@@ -516,136 +591,6 @@ if (viewportContainer) {
     }
   });
 }
-
-document
-  .getElementById('btn-load-pico8')
-  ?.addEventListener('click', async () => {
-    log('Fetching test PICO-8 cart: /test_carts/celeste.p8.png...');
-    try {
-      const res = await fetch('/test_carts/celeste.p8.png');
-      const buf = await res.arrayBuffer();
-      await emu.load(buf, {
-        fileName: 'celeste.p8.png',
-        system: 'pico8',
-      });
-      emu.play();
-    } catch (err: any) {
-      log(`PICO-8 load error: ${err.message}`);
-    }
-  });
-
-document
-  .getElementById('btn-load-pico8-p8')
-  ?.addEventListener('click', async () => {
-    log('Fetching test PICO-8 text cart: /test_carts/celeste.p8...');
-    try {
-      const res = await fetch('/test_carts/celeste.p8');
-      const text = await res.text();
-      await emu.load(text, {
-        fileName: 'celeste.p8',
-        system: 'pico8',
-      });
-      emu.play();
-    } catch (err: any) {
-      log(`PICO-8 .p8 load error: ${err.message}`);
-    }
-  });
-
-document
-  .getElementById('btn-load-pico8-sram')
-  ?.addEventListener('click', async () => {
-    log('Fetching PICO-8 SRAM test cart: /test_carts/sram_test.p8...');
-    try {
-      const res = await fetch('/test_carts/sram_test.p8');
-      const text = await res.text();
-      await emu.load(text, {
-        fileName: 'sram_test.p8',
-        system: 'pico8',
-      });
-      emu.play();
-    } catch (err: any) {
-      log(`PICO-8 SRAM test load error: ${err.message}`);
-    }
-  });
-
-document.getElementById('btn-load-psp')?.addEventListener('click', async () => {
-  log('Fetching test PSP cart: /test_carts/psp_hello_world.pbp...');
-  try {
-    const res = await fetch('/test_carts/psp_hello_world.pbp');
-    const buf = await res.arrayBuffer();
-    await emu.load(buf, {
-      fileName: 'EBOOT.PBP',
-      system: 'psp',
-    });
-    emu.play();
-  } catch (err: any) {
-    log(`PSP load error: ${err.message}`);
-  }
-});
-
-document.getElementById('btn-load-3ds')?.addEventListener('click', async () => {
-  log('Fetching test 3DS cart: /test_carts/boot.3dsx...');
-  try {
-    const res = await fetch('/test_carts/boot.3dsx');
-    const buf = await res.arrayBuffer();
-    await emu.load(buf, {
-      fileName: 'boot.3dsx',
-      system: '3ds',
-    });
-    emu.play();
-  } catch (err: any) {
-    log(`3DS load error: ${err.message}`);
-  }
-});
-
-document.getElementById('btn-load-nds')?.addEventListener('click', async () => {
-  log('Fetching test NDS cart: /test_carts/nesds.nds...');
-  try {
-    const res = await fetch('/test_carts/nesds.nds');
-    const buf = await res.arrayBuffer();
-    await emu.load(buf, {
-      fileName: 'nesds.nds',
-      system: 'nds',
-    });
-    emu.play();
-  } catch (err: any) {
-    log(`NDS load error: ${err.message}`);
-  }
-});
-
-document
-  .getElementById('btn-load-love')
-  ?.addEventListener('click', async () => {
-    log('Fetching test LÖVE cart: /test_carts/hello.love...');
-    try {
-      const res = await fetch('/test_carts/hello.love');
-      const buf = await res.arrayBuffer();
-      await emu.load(buf, {
-        fileName: 'hello.love',
-        system: 'love',
-      });
-      emu.play();
-    } catch (err: any) {
-      log(`LÖVE load error: ${err.message}`);
-    }
-  });
-
-document
-  .getElementById('btn-load-little-bookbinder')
-  ?.addEventListener('click', async () => {
-    log('Fetching test LÖVE cart: /test_carts/little-bookbinder.love...');
-    try {
-      const res = await fetch('/test_carts/little-bookbinder.love');
-      const buf = await res.arrayBuffer();
-      await emu.load(buf, {
-        fileName: 'little-bookbinder.love',
-        system: 'love',
-      });
-      emu.play();
-    } catch (err: any) {
-      log(`Little Bookbinder load error: ${err.message}`);
-    }
-  });
 
 document.getElementById('btn-play')?.addEventListener('click', async () => {
   await emu.play();
@@ -672,133 +617,164 @@ document.getElementById('btn-destroy')?.addEventListener('click', async () => {
   log('Engine disposed (WASM memory released, audio closed, canvas cleared).');
 });
 
-document
-  .getElementById('btn-save-state')
-  ?.addEventListener('click', async () => {
-    if (!emu.capabilities.saveStates) {
-      log('Save states not supported by active core.');
-      return;
-    }
-    log('Saving state to slot 0...');
-    const record = await emu.state.saveState(0);
-    if (record) {
-      log(
-        `Saved state slot 0 successfully (${(record.metadata.sizeBytes / 1024).toFixed(1)} KB).`,
-      );
-    } else {
-      log('Failed to capture save state.');
-    }
-  });
+let saveBusy = false;
+const saveControls = [
+  'btn-save-state',
+  'btn-load-state',
+  'btn-flush-sram',
+  'btn-download-sram',
+  'sram-file-input',
+];
 
-document
-  .getElementById('btn-load-state')
-  ?.addEventListener('click', async () => {
-    if (!emu.capabilities.saveStates) {
-      log('Save states not supported by active core.');
-      return;
-    }
-    log('Loading state from slot 0...');
-    const ok = await emu.state.loadState(0);
-    log(
-      ok
-        ? 'Loaded state slot 0 successfully.'
-        : 'No save state found in slot 0 or restore failed.',
+async function withSaveOperation(
+  progress: string,
+  operation: (key: string) => Promise<string>,
+) {
+  if (saveBusy) return;
+  if (!activeSaveKey || !emu.isRunning()) {
+    reportSave('Load a game before using saves.');
+    return;
+  }
+  saveBusy = true;
+  for (const id of saveControls) {
+    const control = document.getElementById(id) as
+      | HTMLButtonElement
+      | HTMLInputElement
+      | null;
+    if (control) control.disabled = true;
+  }
+  reportSave(progress);
+  try {
+    reportSave(await operation(activeSaveKey));
+  } catch (error) {
+    reportSave(
+      'Save operation failed: ' +
+        (error instanceof Error ? error.message : String(error)),
     );
-  });
-
-document
-  .getElementById('btn-flush-sram')
-  ?.addEventListener('click', async () => {
-    await emu.sram.flushSram();
-    log('Flushed battery SRAM.');
-  });
-
-document
-  .getElementById('btn-download-sram')
-  ?.addEventListener('click', async () => {
-    if (!emu.capabilities.sram) {
-      log('SRAM not supported by active core.');
-      return;
+  } finally {
+    saveBusy = false;
+    for (const id of saveControls) {
+      const control = document.getElementById(id) as
+        | HTMLButtonElement
+        | HTMLInputElement
+        | null;
+      if (control) control.disabled = false;
     }
+  }
+}
+
+document.getElementById('btn-save-state')?.addEventListener('click', () => {
+  void withSaveOperation('Capturing save state for slot 0...', async (key) => {
+    if (!emu.capabilities.saveStates)
+      return 'This core does not support save states.';
+    const bytes = await emu.state.getStateBuffer();
+    if (!bytes?.byteLength)
+      return 'Play! or the active core could not capture a state.';
+    transientSlot = bytes;
+    try {
+      await writeSave(`state:${key}`, bytes);
+      return 'Saved slot 0 in this browser.';
+    } catch {
+      return 'Saved slot 0 for this session only. Browser storage was unavailable.';
+    }
+  });
+});
+
+document.getElementById('btn-load-state')?.addEventListener('click', () => {
+  void withSaveOperation('Restoring save state from slot 0...', async (key) => {
+    if (!emu.capabilities.saveStates)
+      return 'This core does not support save states.';
+    const bytes = transientSlot ?? (await readSave<Uint8Array>(`state:${key}`));
+    if (!bytes) return 'No saved state in slot 0 for this game.';
+    return (await emu.state.loadState(bytes))
+      ? 'Restored slot 0.'
+      : 'The core could not restore slot 0.';
+  });
+});
+
+document.getElementById('btn-flush-sram')?.addEventListener('click', () => {
+  void withSaveOperation(
+    'Reading the in-game memory card / SRAM...',
+    async (key) => {
+      if (!emu.capabilities.sram)
+        return 'This core does not support memory card / SRAM saves.';
+      await emu.sram.flushSram();
+      const data = await emu.sram.getSram();
+      if (!data) return 'The memory card is empty. Save inside the game first.';
+      await writeSave(`card:${key}`, data);
+      return 'Saved the memory card / SRAM in this browser.';
+    },
+  );
+});
+
+let saveDownloadUrl: string | undefined;
+function downloadSave(blob: Blob, name: string) {
+  const link = document.getElementById(
+    'save-download-link',
+  ) as HTMLAnchorElement | null;
+  if (!link) throw new Error('Save download link is not available.');
+  if (saveDownloadUrl) URL.revokeObjectURL(saveDownloadUrl);
+  saveDownloadUrl = URL.createObjectURL(blob);
+  link.href = saveDownloadUrl;
+  link.download = name;
+  link.textContent = `Download ${name}`;
+  link.hidden = false;
+  link.click();
+}
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted && saveDownloadUrl) URL.revokeObjectURL(saveDownloadUrl);
+});
+
+document.getElementById('btn-download-sram')?.addEventListener('click', () => {
+  void withSaveOperation('Preparing memory card / SRAM export...', async () => {
+    if (!emu.capabilities.sram)
+      return 'This core does not support memory card / SRAM saves.';
     await emu.sram.flushSram();
     const data = await emu.sram.getSram();
-    if (!data) {
-      log('No SRAM data found for active game yet.');
-      return;
-    }
-
+    if (!data) return 'The memory card is empty. Save inside the game first.';
     if (data instanceof Uint8Array) {
-      const isPico8 = emu.currentCore?.system === 'pico8';
-      const ext = isPico8 ? 'pdat' : 'srm';
-      const blob = new Blob([data], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `savegame.${ext}`;
-      a.click();
-      URL.revokeObjectURL(url);
-      log(`Exported SRAM (${data.byteLength} bytes) to savegame.${ext}`);
-    } else {
-      const serialized: Record<string, string> = {};
-      for (const [key, val] of Object.entries(data)) {
-        let binary = '';
-        for (let i = 0; i < val.byteLength; i++) {
-          binary += String.fromCharCode(val[i]);
-        }
-        serialized[key] = btoa(binary);
-      }
-      const jsonStr = JSON.stringify(serialized, null, 2);
-      const blob = new Blob([jsonStr], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'savegame.json';
-      a.click();
-      URL.revokeObjectURL(url);
-      log(
-        `Exported multi-file SRAM (${Object.keys(data).length} files) to savegame.json`,
+      const ext = emu.currentCore?.system === 'pico8' ? 'pdat' : 'srm';
+      const name = `savegame.${ext}`;
+      downloadSave(
+        new Blob([new Uint8Array(data)], { type: 'application/octet-stream' }),
+        name,
       );
+      return `Exported ${name}.`;
     }
+    downloadSave(
+      new Blob([encodeCard(data)], { type: 'application/json' }),
+      'savegame.json',
+    );
+    return 'Prepared savegame.json. Use the download link if it did not start automatically.';
   });
+});
 
 document
   .getElementById('sram-file-input')
-  ?.addEventListener('change', async (e) => {
-    const input = e.target as HTMLInputElement;
+  ?.addEventListener('change', async (event) => {
+    const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-
     try {
-      if (file.name.endsWith('.json')) {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        const record: Record<string, Uint8Array> = {};
-        for (const [k, v] of Object.entries(parsed)) {
-          const binary = atob(v as string);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
+      await withSaveOperation(
+        'Importing memory card / SRAM...',
+        async (key) => {
+          if (!emu.capabilities.sram)
+            return 'This core does not support memory card / SRAM saves.';
+          const data = file.name.toLowerCase().endsWith('.json')
+            ? decodeCard(await file.text())
+            : new Uint8Array(await file.arrayBuffer());
+          if (!(await emu.sram.setSram(data, { restart: true }))) {
+            return 'The core rejected this file. Play! memory-card exports use JSON.';
           }
-          record[k] = bytes;
-        }
-        const ok = await emu.sram.setSram(record, { restart: true });
-        log(
-          ok
-            ? `Imported multi-file SRAM from ${file.name} and restarted game.`
-            : `Failed importing SRAM from ${file.name}.`,
-        );
-      } else {
-        const buffer = await file.arrayBuffer();
-        const data = new Uint8Array(buffer);
-        const ok = await emu.sram.setSram(data, { restart: true });
-        log(
-          ok
-            ? `Imported ${data.byteLength} bytes SRAM from ${file.name} and restarted game.`
-            : `Failed importing SRAM from ${file.name}.`,
-        );
-      }
-    } catch (err: any) {
-      log(`Error importing SRAM: ${err?.message || err}`);
+          try {
+            await writeSave(`card:${key}`, data);
+          } catch {
+            return 'Imported and requested a restart, but browser storage could not save a copy.';
+          }
+          return 'Imported and saved the memory card / SRAM. Game restart requested.';
+        },
+      );
     } finally {
       input.value = '';
     }

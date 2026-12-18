@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube-webgpu-ram.h') }}
+          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube/gamecube-webgpu-ram.h') }}
           restore-keys: |
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-

@@ -93,3 +93,125 @@ test('WorkerLibretroAdapter checks OffscreenCanvas support and RetroKit accepts 
 });
 
 
+
+test('legacy FPS stays backward-compatible; only opt-in metrics use unavailable or zero', () => {
+  const intervals = [];
+  const install = globalThis.setInterval;
+  let emu;
+  try {
+    globalThis.setInterval = (fn, interval) => {
+      intervals.push({ fn, interval });
+      return { unref() {} };
+    };
+    emu = new RetroKit({ preserveCanvas: true });
+    emu._isRunning = true;
+    const output = [];
+    emu.on('fps', (data) => output.push(data));
+    emu._startFpsMonitoring();
+    const sample = intervals.find(({ interval }) => interval === 1000).fn;
+    emu._adapter = { rawGetFps: () => 0 };
+    sample();
+    emu._adapter = { rawGetFps: () => 42 };
+    sample();
+    emu._adapter = {
+      rawGetFps: () => { throw new Error('must not use legacy FPS for opted-in metrics'); },
+      rawGetFrameMetrics: () => ({ fps: Number.NaN }),
+    };
+    sample();
+    emu._adapter.rawGetFrameMetrics = () => ({
+      fps: 0, vblanksPerSecond: 50, targetVblanksPerSecond: 50,
+    });
+    sample();
+    assert.deepEqual(output, [
+      { fps: 60 }, { fps: 42 }, { fps: Number.NaN },
+      { fps: 0, vblanksPerSecond: 50, targetVblanksPerSecond: 50 },
+    ]);
+  } finally {
+    globalThis.setInterval = install;
+    emu?.sram.destroy();
+    emu?._input?.destroy();
+  }
+});
+
+test('SRAM watchdog always polls legacy cores and skips only an unchanged, available revision', async () => {
+  let tick;
+  const install = globalThis.setInterval;
+  let reads = 0;
+  let value = 1;
+  const legacy = {
+    capabilities: { sram: true },
+    rawGetSram: async () => { reads++; return Uint8Array.of(value); },
+  };
+  let active = legacy;
+  let manager;
+  try {
+    globalThis.setInterval = (fn) => {
+      tick = fn;
+      return { unref() {} };
+    };
+    manager = new SramManager(() => active);
+  } finally {
+    globalThis.setInterval = install;
+  }
+  try {
+    const observed = [];
+    manager.onSramModified((data) => observed.push([...data]));
+    await tick();
+    await tick();
+    value = 2;
+    await tick();
+    assert.equal(reads, 3);
+
+    let revision = 1;
+    active = { ...legacy, rawGetSramRevision: () => revision };
+    await tick();
+    await tick();
+    assert.equal(reads, 4);
+    value = 3;
+    revision++;
+    await tick();
+    assert.equal(reads, 5);
+    revision = undefined;
+    value = 4;
+    await tick();
+    await tick();
+    assert.equal(reads, 7);
+    assert.deepEqual(observed, [[1], [2], [3], [4]]);
+  } finally {
+    manager.destroy();
+  }
+});
+
+test('SRAM watchdog does not emit an old adapter snapshot after a game switch', async () => {
+  const install = globalThis.setInterval;
+  let tick;
+  let resolveRead;
+  let active = {
+    capabilities: { sram: true },
+    rawGetSramRevision: () => 1,
+    rawGetSram: () => new Promise((resolve) => { resolveRead = resolve; }),
+  };
+  let manager;
+  try {
+    globalThis.setInterval = (fn) => {
+      tick = fn;
+      return { unref() {} };
+    };
+    manager = new SramManager(() => active);
+  } finally {
+    globalThis.setInterval = install;
+  }
+  try {
+    const seen = [];
+    manager.onSramModified((data) => seen.push([...data]));
+    const pending = tick();
+    active = { capabilities: { sram: true }, rawGetSram: async () => Uint8Array.of(2) };
+    resolveRead(Uint8Array.of(1));
+    await pending;
+    await tick();
+    assert.deepEqual(seen, [[2]]);
+  } finally {
+    manager.destroy();
+  }
+});
+

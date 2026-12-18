@@ -1,0 +1,81 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -430,6 +430,7 @@
+ 	Framework::OpenGl::CTexture m_feedbackTexture;
+ 	uint32 m_feedbackWidth = 0;
+ 	uint32 m_feedbackHeight = 0;
++	GLint m_feedbackSampler[4] = {};
+ #endif
+ 	Framework::OpenGl::CBuffer m_copyToFbVertexBuffer;
+ 	Framework::OpenGl::CVertexArray m_copyToFbVertexArray;
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -11,6 +11,8 @@
+ // PS2WEB(FASE 1C): GS frameskip (defined in BasicBlock.cpp). Set from JS via setGsFrameskip(n).
+ // s_ps2web* are read/written ONLY on the GS thread (FlipImpl + DoRenderPass) → no race.
+ extern std::atomic<int32_t> g_ps2webGsFrameskip;
++std::atomic<uint64_t> g_retrokitFeedbackCopies{0};
++std::atomic<uint64_t> g_retrokitFeedbackBytes{0};
+ extern std::atomic<int32_t> g_ps2webGsDiag; // PS2WEB(FASE 1C.2): 0=normal, 1=skip glDrawArrays, 2=skip pass
+ #if defined(__EMSCRIPTEN__)
+ static uint32 s_ps2webGsFrameIndex = 0;
+@@ -113,6 +115,7 @@
+ 	m_feedbackTexture.Reset();
+ 	m_feedbackWidth = 0;
+ 	m_feedbackHeight = 0;
++	for(auto& param : m_feedbackSampler) param = 0;
+ #endif
+ 	m_copyToFbVertexBuffer.Reset();
+ 	m_copyToFbVertexArray.Reset();
+@@ -1979,12 +1982,25 @@
+ 				m_feedbackWidth = width;
+ 				m_feedbackHeight = height;
+ 			}
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, m_renderState.texture0MinFilter);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, m_renderState.texture0MagFilter);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, m_renderState.texture0WrapS);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, m_renderState.texture0WrapT);
++			// The scratch texture is owned exclusively by this path. Retain its
++			// sampler settings until the source settings actually change.
++			constexpr GLenum names[] = {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T};
++			const GLint values[] = {
++			    static_cast<GLint>(m_renderState.texture0MinFilter),
++			    static_cast<GLint>(m_renderState.texture0MagFilter),
++			    static_cast<GLint>(m_renderState.texture0WrapS),
++			    static_cast<GLint>(m_renderState.texture0WrapT),
++			};
++			for(int i = 0; i < 4; ++i)
++			{
++				if(m_feedbackSampler[i] == values[i]) continue;
++				glTexParameteri(GL_TEXTURE_2D, names[i], values[i]);
++				m_feedbackSampler[i] = values[i];
++			}
+ 			glBindFramebuffer(GL_FRAMEBUFFER, m_renderState.framebufferHandle);
+ 			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
++			g_retrokitFeedbackCopies.fetch_add(1, std::memory_order_relaxed);
++			g_retrokitFeedbackBytes.fetch_add(uint64_t(width) * height * 4, std::memory_order_relaxed);
+ 		}
+ 		glDrawArrays(primitiveMode, firstVertex, m_vertexBuffer.size());
+ 		if(feedback)
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -313,6 +313,10 @@
+ double getLimiterMs() { return g_ps2webLimiterNs.load() / 1e6; }
+ double getDiscMs() { return g_ps2webDiscNs.load() / 1e6; }
+ double getDiscReads() { return static_cast<double>(g_ps2webDiscReads.load()); }
++extern std::atomic<uint64_t> g_retrokitFeedbackCopies;
++extern std::atomic<uint64_t> g_retrokitFeedbackBytes;
++double retrokitGetFeedbackCopies() { return static_cast<double>(g_retrokitFeedbackCopies.load(std::memory_order_relaxed)); }
++double retrokitGetFeedbackBytes() { return static_cast<double>(g_retrokitFeedbackBytes.load(std::memory_order_relaxed)); }
+ double getGsBusyMs() { return g_ps2webGsBusyNs.load() / 1e6; }
+ double getGsWaitMs() { return g_ps2webGsWaitNs.load() / 1e6; }
+ double getGsStallMs() { return g_ps2webGsStallNs.load() / 1e6; }
+@@ -396,6 +400,8 @@
+ 	function("getDiscMs", &getDiscMs);
+ 	function("getDiscReads", &getDiscReads);
+ 	function("getGsBusyMs", &getGsBusyMs);
++	function("retrokitGetFeedbackCopies", &retrokitGetFeedbackCopies);
++	function("retrokitGetFeedbackBytes", &retrokitGetFeedbackBytes);
+ 	function("getGsWaitMs", &getGsWaitMs);
+ 	function("getGsStallMs", &getGsStallMs);
+ 	function("getVuBlocks", &getVuBlocks);

@@ -1,0 +1,30 @@
+# Stable Play! browser release. Order and whitespace policy are intentional.
+# target mode filename
+play strict play-web-webgl-feedback.patch
+play strict play-web-vu-quad.patch
+play strict play-web-vertex-stream.patch
+play strict play-web-feedback-cost.patch
+play strict play-web-dispatch-counter.patch
+play strict play-web-disc-worker.patch
+play ignore-space-change play-web-profile-on-demand.patch
+play ignore-space-change play-web-block-lookup.patch
+play ignore-space-change play-web-jit-region-scratch.patch
+play ignore-space-change play-web-render-state-cache.patch
+play ignore-space-change play-web-present-uniforms.patch
+codegen ignore-space-change play-web-memory-codegen.patch
+play ignore-space-change play-web-memory-page-reuse.patch
+play ignore-space-change play-web-extra-timing-on-demand.patch
+play ignore-space-change play-web-gs-region-texture-indexed-only.patch
+play ignore-space-change play-web-uniform-byte-cache.patch
+play ignore-space-change play-web-stq-framebuffer-offset.patch
+play ignore-space-change play-web-ee-flush-icache.patch
+play ignore-space-change play-web-ee-selective-icache.patch
+play ignore-space-change play-web-ee-hot-pair.patch
+play ignore-space-change play-web-frame-pacing.patch
+play ignore-space-change play-web-vu0-sync-profile.patch
+play ignore-space-change play-web-vu-active-entry.patch
+codegen ignore-space-change play-web-extend-load-codegen.patch
+play ignore-space-change play-web-extend-load.patch
+play ignore-space-change play-web-state-audio-rewind.patch
+codegen ignore-space-change play-web-jit-batch-compile-fallback.patch
+codegen ignore-space-change play-web-jit-keep-unused-call-result-consumption.patch

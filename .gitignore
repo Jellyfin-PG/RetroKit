@@ -6,3 +6,5 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .orchestrate
+/public/standalone/
+/scripts/__pycache__/

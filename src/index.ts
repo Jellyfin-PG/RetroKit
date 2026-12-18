@@ -2,6 +2,7 @@
 
 export { BaseCoreBridge } from './adapters/BaseCoreBridge';
 export { EmulatorJSAdapter } from './adapters/EmulatorJSAdapter';
+export { GameCubeAdapter } from './adapters/GameCubeAdapter';
 // Adapters & Virtual Bridge
 export type { AdapterContext, ICoreAdapter } from './adapters/ICoreAdapter';
 export { LibretroAdapter } from './adapters/LibretroAdapter';

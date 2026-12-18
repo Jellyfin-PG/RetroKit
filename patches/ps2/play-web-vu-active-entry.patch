@@ -1,0 +1,57 @@
+--- a/Source/ee/Vpu.h
++++ b/Source/ee/Vpu.h
+@@ -54,7 +54,12 @@
+ 	CVpu(unsigned int, const VPUINIT&, CGIF&, CINTC&, uint8*, uint8*);
+ 	virtual ~CVpu();
+ 
+-	void Execute(int32);
++	// This runs on the VM thread. Keep the idle check at the call site,
++	// avoiding a native/Wasm call when the vector unit is not running.
++	void Execute(int32 quota)
++	{
++		if(IsVuRunning()) ExecuteActive(quota);
++	}
+ 	void Reset();
+ 	void SaveState(Framework::CZipArchiveWriter&);
+ 	void LoadState(Framework::CZipArchiveReader&);
+@@ -102,6 +107,9 @@
+ 	VuStateChangedEvent VuStateChanged;
+ 	VuInterruptTriggeredEvent VuInterruptTriggered;
+ 
++private:
++	void ExecuteActive(int32);
++
+ protected:
+ 	enum
+ 	{
+--- a/Source/ee/Vpu.cpp
++++ b/Source/ee/Vpu.cpp
+@@ -43,9 +43,9 @@
+ #endif
+ }
+ 
+-void CVpu::Execute(int32 quota)
+-{
+-	if(m_vuState != VU_STATE_RUNNING) return;
++void CVpu::ExecuteActive(int32 quota)
++{
++	assert(m_vuState == VU_STATE_RUNNING);
+ 
+ #ifdef PROFILE
+ 	CProfilerZone profilerZone(m_vuProfilerZone);
+@@ -208,10 +208,11 @@
+ 	assert(m_vuState != VU_STATE_RUNNING);
+ 	m_vuState = VU_STATE_RUNNING;
+ 	VuStateChanged(m_vuState);
+-	for(unsigned int i = 0; i < 100; i++)
+-	{
+-		Execute(5000);
+-		if(m_vuState != VU_STATE_RUNNING) break;
++	// The callback above can change VU state. Check once before each
++	// identical 5,000-cycle slice; do not change the 100-slice limit.
++	for(unsigned int i = 0; i < 100 && IsVuRunning(); i++)
++	{
++		ExecuteActive(5000);
+ 	}
+ }
+ 

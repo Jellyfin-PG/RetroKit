@@ -1,0 +1,63 @@
+--- a/Source/PS2VM.cpp
++++ b/Source/PS2VM.cpp
+@@ -6,6 +6,7 @@
+ #include <atomic>
+ #include <chrono>
+ // PS2WEB(FASE 0 / PROFILE-DBZ): EE/VU frame-time accumulators (defined in BasicBlock.cpp).
++std::atomic<bool> g_retrokitCaptureCpuTiming{false};
+ extern std::atomic<uint64_t> g_ps2webEeExecNs;
+ extern std::atomic<uint64_t> g_ps2webVuExecNs;
+ #include "FpUtils.h"
+@@ -727,11 +728,13 @@
+ 	while(m_eeExecutionTicks > 0)
+ 	{
+ #if defined(__EMSCRIPTEN__)
+-		auto _ps2webEe0 = std::chrono::steady_clock::now();
++		const bool timeCpu = g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed);
++		const auto eeStart = timeCpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+ #endif
+ 		int executed = m_ee->ExecuteCpu(m_singleStepEe ? 1 : m_eeExecutionTicks);
+ #if defined(__EMSCRIPTEN__)
+-		g_ps2webEeExecNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _ps2webEe0).count();
++		if(timeCpu)
++			g_ps2webEeExecNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - eeStart).count(), std::memory_order_relaxed);
+ #endif
+ 		if(m_ee->IsCpuIdle())
+ 		{
+@@ -741,12 +744,13 @@
+ 		m_cpuUtilisation.eeTotalTicks += executed;
+ 
+ #if defined(__EMSCRIPTEN__)
+-		auto _ps2webVu0 = std::chrono::steady_clock::now();
++		const auto vuStart = timeCpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+ #endif
+ 		m_ee->m_vpu0->Execute(m_singleStepVu0 ? 1 : executed);
+ 		m_ee->m_vpu1->Execute(m_singleStepVu1 ? 1 : executed);
+ #if defined(__EMSCRIPTEN__)
+-		g_ps2webVuExecNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _ps2webVu0).count();
++		if(timeCpu)
++			g_ps2webVuExecNs.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - vuStart).count(), std::memory_order_relaxed);
+ #endif
+ 
+ 		m_eeExecutionTicks -= executed;
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -305,6 +305,9 @@
+ int getStaleReverts() { return static_cast<int>(g_ps2webStaleReverts.load()); }
+ // PS2WEB(FASE 0 / PROFILE-DBZ): frame-time breakdown. Counters are cumulative nanoseconds; exposed
+ // here as cumulative MILLISECONDS. The overlay diffs successive reads to get a per-interval share.
++extern std::atomic<bool> g_retrokitCaptureCpuTiming;
++void retrokitSetCpuTiming(bool enabled) { g_retrokitCaptureCpuTiming.store(enabled, std::memory_order_relaxed); }
++bool retrokitGetCpuTiming() { return g_retrokitCaptureCpuTiming.load(std::memory_order_relaxed); }
+ double getEeExecMs() { return g_ps2webEeExecNs.load() / 1e6; }
+ double getVuExecMs() { return g_ps2webVuExecNs.load() / 1e6; }
+ // PS2WEB(15)
+@@ -393,6 +396,8 @@
+ 	function("getStaleReverts", &getStaleReverts);
+ 	// PS2WEB(FASE 0 / PROFILE-DBZ): frame-time breakdown + EE idle% + draw calls + VU block count.
+ 	function("getEeExecMs", &getEeExecMs);
++	function("retrokitSetCpuTiming", &retrokitSetCpuTiming);
++	function("retrokitGetCpuTiming", &retrokitGetCpuTiming);
+ 	function("getVuExecMs", &getVuExecMs);
+ 	function("getIopExecMs", &getIopExecMs); // PS2WEB(15)
+ 	function("getSpuMs", &getSpuMs);

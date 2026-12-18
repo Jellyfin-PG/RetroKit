@@ -1,0 +1,78 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -360,6 +360,10 @@
+ 
+ 	m_vertexParamsBuffer = GenerateUniformBlockBuffer(sizeof(VERTEXPARAMS));
+ 	m_fragmentParamsBuffer = GenerateUniformBlockBuffer(sizeof(FRAGMENTPARAMS));
++#ifdef __EMSCRIPTEN__
++	m_uploadedVertexParamsValid = false;
++	m_uploadedFragmentParamsValid = false;
++#endif
+ #ifdef __EMSCRIPTEN__
+ 	// These indexed bindings are context state, not shader or VAO state.
+ 	// The renderer owns the WebGL context and never reassigns slots 0 and 1.
+@@ -1843,17 +1847,41 @@
+ #endif
+ 	if((m_validGlState & GLSTATE_VERTEX_PARAMS) == 0)
+ 	{
+-		glBindBuffer(GL_UNIFORM_BUFFER, m_vertexParamsBuffer);
+-		glBufferData(GL_UNIFORM_BUFFER, sizeof(VERTEXPARAMS), &m_vertexParams, GL_STREAM_DRAW);
+-		CHECKGLERROR();
++#ifdef __EMSCRIPTEN__
++		// A guest state change (e.g. texture or framebuffer address) can
++		// mark uniforms dirty without changing any uploaded shader input.
++		if(!m_uploadedVertexParamsValid ||
++		   memcmp(&m_uploadedVertexParams, &m_vertexParams, sizeof(VERTEXPARAMS)) != 0)
++		{
++#endif
++			glBindBuffer(GL_UNIFORM_BUFFER, m_vertexParamsBuffer);
++			glBufferData(GL_UNIFORM_BUFFER, sizeof(VERTEXPARAMS), &m_vertexParams, GL_STREAM_DRAW);
++			CHECKGLERROR();
++#ifdef __EMSCRIPTEN__
++			memcpy(&m_uploadedVertexParams, &m_vertexParams, sizeof(VERTEXPARAMS));
++			m_uploadedVertexParamsValid = true;
++		}
++#endif
+ 		m_validGlState |= GLSTATE_VERTEX_PARAMS;
+ 	}
+ 
+ 	if((m_validGlState & GLSTATE_FRAGMENT_PARAMS) == 0)
+ 	{
+-		glBindBuffer(GL_UNIFORM_BUFFER, m_fragmentParamsBuffer);
+-		glBufferData(GL_UNIFORM_BUFFER, sizeof(FRAGMENTPARAMS), &m_fragmentParams, GL_STREAM_DRAW);
+-		CHECKGLERROR();
++#ifdef __EMSCRIPTEN__
++		// A guest state change (e.g. texture or framebuffer address) can
++		// mark uniforms dirty without changing any uploaded shader input.
++		if(!m_uploadedFragmentParamsValid ||
++		   memcmp(&m_uploadedFragmentParams, &m_fragmentParams, sizeof(FRAGMENTPARAMS)) != 0)
++		{
++#endif
++			glBindBuffer(GL_UNIFORM_BUFFER, m_fragmentParamsBuffer);
++			glBufferData(GL_UNIFORM_BUFFER, sizeof(FRAGMENTPARAMS), &m_fragmentParams, GL_STREAM_DRAW);
++			CHECKGLERROR();
++#ifdef __EMSCRIPTEN__
++			memcpy(&m_uploadedFragmentParams, &m_fragmentParams, sizeof(FRAGMENTPARAMS));
++			m_uploadedFragmentParamsValid = true;
++		}
++#endif
+ 		m_validGlState |= GLSTATE_FRAGMENT_PARAMS;
+ 	}
+ 
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -501,6 +501,14 @@
+ 	uint32 m_validGlState = 0;
+ 	VERTEXPARAMS m_vertexParams;
+ 	FRAGMENTPARAMS m_fragmentParams;
++#ifdef __EMSCRIPTEN__
++	// Snapshots reflect the bytes in the actual WebGL uniform buffers,
++	// independently of changes to the logical render-state validity flags.
++	VERTEXPARAMS m_uploadedVertexParams;
++	FRAGMENTPARAMS m_uploadedFragmentParams;
++	bool m_uploadedVertexParamsValid = false;
++	bool m_uploadedFragmentParamsValid = false;
++#endif
+ 	Framework::OpenGl::CBuffer m_vertexParamsBuffer;
+ 	Framework::OpenGl::CBuffer m_fragmentParamsBuffer;
+ 	VertexBuffer m_vertexBuffer;

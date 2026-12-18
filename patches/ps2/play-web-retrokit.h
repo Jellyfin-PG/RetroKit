@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <future>
 #include <utility>
+#include "AppConfig.h"
+#include "PS2VM_Preferences.h"
 
 // Included by the pinned standalone frontend after its VM global is defined.
 namespace
@@ -62,6 +64,12 @@ EMSCRIPTEN_BINDINGS(RetroKitPlay)
 	function("retrokitGetRamSize", +[]() -> uint32_t {
 		return g_virtualMachine && g_virtualMachine->m_ee && g_virtualMachine->m_ee->m_ram
 		    ? PS2::EE_BASE_RAM_SIZE : 0;
+	});
+	function("retrokitDiscWorkerProtocol", +[]() { return 1; });
+	function("retrokitGetMemoryCardPath", +[](unsigned slot) -> std::string {
+		if(!g_virtualMachine || slot > 1) return {};
+		const auto* preference = slot == 0 ? PREF_PS2_MC0_DIRECTORY : PREF_PS2_MC1_DIRECTORY;
+		return CAppConfig::GetInstance().GetPreferencePath(preference).string();
 	});
 	function("retrokitBeginState", +[](std::string path, bool load) {
 		if(!g_virtualMachine || stateJob.valid()) return false;

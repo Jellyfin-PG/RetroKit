@@ -1,0 +1,111 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -131,6 +131,9 @@
+ 		//OpenGL state
+ 		GLuint shaderHandle;
+ 		GLuint framebufferHandle;
++#ifdef __EMSCRIPTEN__
++		GLuint framebufferColorTexture = 0;
++#endif
+ 		GLuint texture0Handle;
+ 		GLint texture0MinFilter;
+ 		GLint texture0MagFilter;
+@@ -423,6 +426,11 @@
+ 
+ 	Framework::OpenGl::ProgramPtr m_copyToFbProgram;
+ 	Framework::OpenGl::CTexture m_copyToFbTexture;
++#ifdef __EMSCRIPTEN__
++	Framework::OpenGl::CTexture m_feedbackTexture;
++	uint32 m_feedbackWidth = 0;
++	uint32 m_feedbackHeight = 0;
++#endif
+ 	Framework::OpenGl::CBuffer m_copyToFbVertexBuffer;
+ 	Framework::OpenGl::CVertexArray m_copyToFbVertexArray;
+ 	GLint m_copyToFbSrcPositionUniform = -1;
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -109,6 +109,11 @@
+ 	m_presentVertexArray.Reset();
+ 	m_copyToFbProgram.reset();
+ 	m_copyToFbTexture.Reset();
++#ifdef __EMSCRIPTEN__
++	m_feedbackTexture.Reset();
++	m_feedbackWidth = 0;
++	m_feedbackHeight = 0;
++#endif
+ 	m_copyToFbVertexBuffer.Reset();
+ 	m_copyToFbVertexArray.Reset();
+ 	m_primBuffer.Reset();
+@@ -328,6 +333,12 @@
+ 
+ 	m_vertexParamsBuffer = GenerateUniformBlockBuffer(sizeof(VERTEXPARAMS));
+ 	m_fragmentParamsBuffer = GenerateUniformBlockBuffer(sizeof(FRAGMENTPARAMS));
++#ifdef __EMSCRIPTEN__
++	// These indexed bindings are context state, not shader or VAO state.
++	// The renderer owns the WebGL context and never reassigns slots 0 and 1.
++	glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_vertexParamsBuffer);
++	glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_fragmentParamsBuffer);
++#endif
+ 
+ 	PresentBackbuffer();
+ 
+@@ -1065,6 +1076,10 @@
+ 	assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+ 
+ 	m_renderState.framebufferHandle = framebuffer->m_framebuffer;
++#ifdef __EMSCRIPTEN__
++	// With MSAA the draw attachment is a renderbuffer, not the resolve texture.
++	m_renderState.framebufferColorTexture = m_multisampleEnabled ? 0 : static_cast<GLuint>(framebuffer->m_texture);
++#endif
+ 	m_validGlState |= GLSTATE_FRAMEBUFFER; //glBindFramebuffer used to set just above
+ 
+ 	//We assume that we will be drawing to this framebuffer and that we'll need
+@@ -1877,8 +1892,10 @@
+ 		m_validGlState |= GLSTATE_FRAMEBUFFER;
+ 	}
+ 
++#ifndef __EMSCRIPTEN__
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_vertexParamsBuffer);
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_fragmentParamsBuffer);
++#endif
+ 
+ 	glBindBuffer(GL_ARRAY_BUFFER, m_primBuffer);
+ 	glBufferData(GL_ARRAY_BUFFER, sizeof(PRIM_VERTEX) * m_vertexBuffer.size(), m_vertexBuffer.data(), GL_STREAM_DRAW);
+@@ -1912,7 +1929,37 @@
+ 	// saturated GS thread is actually filling pixels vs. paying per-draw GL overhead.
+ 	if(g_ps2webGsDiag.load(std::memory_order_relaxed) != 1)
+ 	{
++		const bool feedback = m_renderState.texture0Handle != 0 &&
++		                      m_renderState.texture0Handle == m_renderState.framebufferColorTexture;
++		if(feedback)
++		{
++			// WebGL drops draws that sample the active color attachment. Snapshot it
++			// on the GPU before this batch, with the same dimensions and sampling.
++			// Ordinary batches require no copy, readback, or extra WebGL calls.
++			const uint32 width = m_renderState.viewportWidth * m_fbScale;
++			const uint32 height = m_renderState.viewportHeight * m_fbScale;
++			glActiveTexture(GL_TEXTURE0);
++			if(!m_feedbackWidth) m_feedbackTexture = Framework::OpenGl::CTexture::Create();
++			glBindTexture(GL_TEXTURE_2D, m_feedbackTexture);
++			if(width != m_feedbackWidth || height != m_feedbackHeight)
++			{
++				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++				m_feedbackWidth = width;
++				m_feedbackHeight = height;
++			}
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, m_renderState.texture0MinFilter);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, m_renderState.texture0MagFilter);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, m_renderState.texture0WrapS);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, m_renderState.texture0WrapT);
++			glBindFramebuffer(GL_FRAMEBUFFER, m_renderState.framebufferHandle);
++			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
++		}
+ 		glDrawArrays(primitiveMode, 0, m_vertexBuffer.size());
++		if(feedback)
++		{
++			glBindTexture(GL_TEXTURE_2D, m_renderState.texture0Handle);
++			glActiveTexture(GL_TEXTURE1);
++		}
+ 	}
+ #else
+ 	glDrawArrays(primitiveMode, 0, m_vertexBuffer.size());

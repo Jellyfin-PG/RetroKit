@@ -1,0 +1,42 @@
+--- a/src/MemoryFunction.cpp
++++ b/src/MemoryFunction.cpp
+@@ -84,13 +84,33 @@
+ EM_JS(int, WasmCreateBatchModule, (uintptr_t code, uintptr_t size, int count),
+ {
+ 	let moduleBytes = HEAPU8.subarray(code, code + size);
+-	let module = new WebAssembly.Module(moduleBytes);
+-	let moduleInstance = new WebAssembly.Instance(module, {
+-		env: {
+-			memory: wasmMemory,
+-			fctTable : Module.codeGenImportTable
++	let module;
++	let moduleInstance;
++	try
++	{
++		module = new WebAssembly.Module(moduleBytes);
++		moduleInstance = new WebAssembly.Instance(module, {
++			env: {
++				memory: wasmMemory,
++				fctTable: Module.codeGenImportTable
++			}
++		});
++	}
++	catch(error)
++	{
++		if(!(error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError))
++		{
++			throw error;
+ 		}
+-	});
++		Module.ps2webBatchModule = undefined;
++		Module.ps2webBatchFcts = undefined;
++		if(!Module.retrokitLoggedBatchRejection)
++		{
++			Module.retrokitLoggedBatchRejection = true;
++			err('Play! JIT region rejected; retrying without that batch: ' + error.message);
++		}
++		return 0;
++	}
+ 	Module.ps2webBatchModule = module;
+ 	Module.ps2webBatchFcts = [];
+ 	for(let i = 0; i < count; i++)

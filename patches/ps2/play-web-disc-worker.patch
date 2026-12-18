@@ -1,0 +1,68 @@
+--- a/Source/Js_DiscImageDeviceStream.cpp
++++ b/Source/Js_DiscImageDeviceStream.cpp
+@@ -39,6 +39,7 @@
+ 	CTRL_RESULT = 5,
+ 	CTRL_FSIZE_LO = 6,
+ 	CTRL_FSIZE_HI = 7,
++	CTRL_DISABLED = 8,
+ };
+ 
+ bool CJsDiscImageDeviceStream::ResolveCtrl()
+@@ -63,6 +64,11 @@
+ 		return false;
+ 	}
+ 	m_ctrl = reinterpret_cast<volatile int32_t*>(static_cast<uintptr_t>(static_cast<uint32_t>(ptr)));
++	if(__atomic_load_n(&m_ctrl[CTRL_DISABLED], __ATOMIC_SEQ_CST) != 0)
++	{
++		m_ctrl = nullptr;
++		return false;
++	}
+ 	uint32 lo = static_cast<uint32>(m_ctrl[CTRL_FSIZE_LO]);
+ 	uint32 hi = static_cast<uint32>(m_ctrl[CTRL_FSIZE_HI]);
+ 	m_fileSize = static_cast<uint64>(lo) | (static_cast<uint64>(hi) << 32);
+@@ -82,18 +88,25 @@
+ 	c[CTRL_DST] = static_cast<int32_t>(reinterpret_cast<uintptr_t>(dst));
+ 	__atomic_store_n(&c[CTRL_STATE], 1, __ATOMIC_SEQ_CST);
+ 	emscripten_futex_wake(const_cast<int32_t*>(&c[CTRL_STATE]), 1);
+-	// Wait for the worker. Bounded: if it never answers (worker failed to start), fall back.
++	// State 3 is a brief commit into the destination buffer. Only cancel
++	// while the worker is still reading the file, never during that commit.
+ 	double waitedMs = 0;
+-	while(__atomic_load_n(&c[CTRL_STATE], __ATOMIC_SEQ_CST) != 2)
+-	{
+-		int r = emscripten_futex_wait(const_cast<int32_t*>(&c[CTRL_STATE]), 1, 50);
+-		if(r == -ETIMEDOUT)
++	for(;;)
++	{
++		int32_t state = __atomic_load_n(&c[CTRL_STATE], __ATOMIC_SEQ_CST);
++		if(state == 2) break;
++		int r = emscripten_futex_wait(const_cast<int32_t*>(&c[CTRL_STATE]), state, 50);
++		if(r == -ETIMEDOUT && state == 1)
+ 		{
+ 			waitedMs += 50;
+-			if(waitedMs > 5000)
++			int32_t request = 1;
++			if(waitedMs >= 5000 &&
++			   __atomic_compare_exchange_n(&c[CTRL_STATE], &request, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+ 			{
+-				printf("PS2WEB(15): IO worker unresponsive, switching to legacy reads\r\n");
+-				__atomic_store_n(&c[CTRL_STATE], 0, __ATOMIC_SEQ_CST);
++				printf("RetroKit: disc worker timed out; using legacy reads\r\n");
++				// Never reuse a timed-out mailbox for this disc. An older worker
++				// may still be returning from its FileReaderSync operation.
++				__atomic_store_n(&c[CTRL_DISABLED], 1, __ATOMIC_SEQ_CST);
+ 				m_ctrl = nullptr;
+ 				return -1;
+ 			}
+@@ -103,6 +116,11 @@
+ 	__atomic_store_n(&c[CTRL_STATE], 0, __ATOMIC_SEQ_CST);
+ 	emscripten_futex_wake(const_cast<int32_t*>(&c[CTRL_STATE]), 1);
+ 	g_ps2webDiscNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _t0).count();
++	if(n < 0)
++	{
++		__atomic_store_n(&c[CTRL_DISABLED], 1, __ATOMIC_SEQ_CST);
++		m_ctrl = nullptr;
++	}
+ 	return n;
+ }
+ 

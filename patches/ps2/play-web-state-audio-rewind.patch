@@ -1,0 +1,48 @@
+--- a/Source/PS2VM.cpp
++++ b/Source/PS2VM.cpp
+@@ -596,6 +596,10 @@
+ 			m_ee->m_gs->LoadState(archive);
+ 			LoadVmTimingState(archive);
+ 
++			// Host PCM is not serialized; do not play samples from before the rewind.
++			m_currentSpuBlock = 0;
++			if(m_soundHandler) m_soundHandler->Reset();
++
+ 			ReloadFrameRateLimit();
+ 		}
+ 		catch(...)
+--- a/Source/sound/SH_OpenAL/SH_OpenALProxy.h
++++ b/Source/sound/SH_OpenAL/SH_OpenALProxy.h
+@@ -19,4 +19,5 @@
+ 	CSH_OpenAL* m_parent = nullptr;
+ 	unsigned int m_bufferCount = 0;
+ 	em_queued_call* m_recycleBuffersCall = nullptr;
++	bool m_discardRecycleResult = false;
+ };
+--- a/Source/sound/SH_OpenAL/SH_OpenALProxy.cpp
++++ b/Source/sound/SH_OpenAL/SH_OpenALProxy.cpp
+@@ -31,11 +31,9 @@
+ 
+ void CSH_OpenALProxy::Reset()
+ {
+-	if(m_recycleBuffersCall != nullptr)
+-	{
+-		emscripten_async_waitable_close(m_recycleBuffersCall);
+-		m_recycleBuffersCall = nullptr;
+-	}
++	// The queued call is still owned by Emscripten until it has finished.
++	// Ignore its pre-reset count, but let RecycleBuffers close it safely.
++	m_discardRecycleResult = m_recycleBuffersCall != nullptr;
+ 	emscripten_async_run_in_main_runtime_thread(
+ 	    EM_FUNC_SIG_RETURN_VALUE_V |
+ 	        EM_FUNC_SIG_WITH_N_PARAMETERS(1) |
+@@ -72,7 +70,8 @@
+ 		EMSCRIPTEN_RESULT result = emscripten_wait_for_call_i(m_recycleBuffersCall, 0, &bufferCount);
+ 		if(result == EMSCRIPTEN_RESULT_TIMED_OUT) return;
+ 		assert(result == EMSCRIPTEN_RESULT_SUCCESS);
+-		m_bufferCount = bufferCount;
++		if(!m_discardRecycleResult) m_bufferCount = bufferCount;
++		m_discardRecycleResult = false;
+ 		emscripten_async_waitable_close(m_recycleBuffersCall);
+ 		m_recycleBuffersCall = nullptr;
+ 	}

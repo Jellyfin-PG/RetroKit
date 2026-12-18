@@ -69,7 +69,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
           cd retroarch
-          git apply "${{ github.workspace }}/patches/retroarch-emscripten.patch"
+          git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile 3D core (${{ matrix.name }})
         env:
@@ -83,11 +83,11 @@ jobs:
           case "${{ matrix.name }}" in
             mupen64plus_next)
               CORE_REF=4a3925d2861f17719586dffb178c1dd5339d3a68
-              CORE_PATCH=mupen64plus-next-wasm-texture-simd.patch
+              CORE_PATCH=n64/mupen64plus-next-wasm-texture-simd.patch
               ;;
             parallel_n64)
               CORE_REF=917b47be676d1b34e2a8dd6409188a52e2fb7265
-              CORE_PATCH=parallel-n64-wasm-texture-simd.patch
+              CORE_PATCH=n64/parallel-n64-wasm-texture-simd.patch
               ;;
           esac
           if [ -n "$CORE_REF" ]; then

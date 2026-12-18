@@ -1,0 +1,29 @@
+--- a/Source/MIPSInstructionFactory.cpp
++++ b/Source/MIPSInstructionFactory.cpp
+@@ -139,7 +139,11 @@
+ 
+ void CMIPSInstructionFactory::ComputeMemAccessRefIdx(uint32 accessSize)
+ {
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(AOT_BUILD_CACHE)
++	m_codeGen->PushPageLocalRef();
++#else
+ 	ComputeMemAccessPageRef();
++#endif
+ 
+ 	auto rs = static_cast<uint8>((m_nOpcode >> 21) & 0x001F);
+ 	auto immediate = static_cast<uint16>((m_nOpcode >> 0) & 0xFFFF);
+@@ -162,7 +166,14 @@
+ 	m_codeGen->PushCst(immediate);
+ 	m_codeGen->Add();
+ 	m_codeGen->Srl(pageSizeShift); //Divide by MIPS_PAGE_SIZE
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(AOT_BUILD_CACHE)
++	// Preserve the checked page in a Wasm function local across this branch.
++	// It never enters guest state or a save-state file.
++	m_codeGen->LoadRefFromRefIdxToPageLocal();
++	m_codeGen->PushPageLocalRef();
++#else
+ 	m_codeGen->LoadRefFromRefIdx();
++#endif
+ }
+ 
+ void CMIPSInstructionFactory::Branch(Jitter::CONDITION condition)

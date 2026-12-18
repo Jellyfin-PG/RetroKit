@@ -1,0 +1,81 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -442,6 +442,10 @@
+ 	DepthbufferList m_depthbuffers;
+ 
+ 	Framework::OpenGl::CBuffer m_primBuffer;
++#ifdef __EMSCRIPTEN__
++	GLint m_streamNextVertex = 0;
++	bool m_streamAllocated = false;
++#endif
+ 	Framework::OpenGl::CVertexArray m_primVertexArray;
+ 
+ 	VERTEX m_VtxBuffer[3];
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -117,6 +117,10 @@
+ 	m_copyToFbVertexBuffer.Reset();
+ 	m_copyToFbVertexArray.Reset();
+ 	m_primBuffer.Reset();
++#ifdef __EMSCRIPTEN__
++	m_streamNextVertex = 0;
++	m_streamAllocated = false;
++#endif
+ 	m_primVertexArray.Reset();
+ 	m_vertexParamsBuffer.Reset();
+ 	m_fragmentParamsBuffer.Reset();
+@@ -1898,7 +1902,35 @@
+ #endif
+ 
+ 	glBindBuffer(GL_ARRAY_BUFFER, m_primBuffer);
+-	glBufferData(GL_ARRAY_BUFFER, sizeof(PRIM_VERTEX) * m_vertexBuffer.size(), m_vertexBuffer.data(), GL_STREAM_DRAW);
++	GLint firstVertex = 0;
++#ifdef __EMSCRIPTEN__
++	// Append into a bounded stream buffer rather than replacing it for every
++	// draw. Orphan the allocation before wrapping, so queued draws can finish
++	// reading the old storage. Oversized batches keep the original path.
++	constexpr GLint streamCapacity = (512 * 1024) / sizeof(PRIM_VERTEX);
++	const size_t vertexCount = m_vertexBuffer.size();
++	if(vertexCount <= streamCapacity)
++	{
++		const auto count = static_cast<GLint>(vertexCount);
++		if(!m_streamAllocated || count > streamCapacity - m_streamNextVertex)
++		{
++			glBufferData(GL_ARRAY_BUFFER, streamCapacity * sizeof(PRIM_VERTEX), nullptr, GL_STREAM_DRAW);
++			m_streamNextVertex = 0;
++			m_streamAllocated = true;
++		}
++		firstVertex = m_streamNextVertex;
++		glBufferSubData(GL_ARRAY_BUFFER, firstVertex * sizeof(PRIM_VERTEX),
++		                count * sizeof(PRIM_VERTEX), m_vertexBuffer.data());
++		m_streamNextVertex += count;
++	}
++	else
++#endif
++	{
++		glBufferData(GL_ARRAY_BUFFER, sizeof(PRIM_VERTEX) * m_vertexBuffer.size(), m_vertexBuffer.data(), GL_STREAM_DRAW);
++#ifdef __EMSCRIPTEN__
++		m_streamAllocated = false;
++#endif
++	}
+ 
+ 	glBindVertexArray(m_primVertexArray);
+ 
+@@ -1954,7 +1986,7 @@
+ 			glBindFramebuffer(GL_FRAMEBUFFER, m_renderState.framebufferHandle);
+ 			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+ 		}
+-		glDrawArrays(primitiveMode, 0, m_vertexBuffer.size());
++		glDrawArrays(primitiveMode, firstVertex, m_vertexBuffer.size());
+ 		if(feedback)
+ 		{
+ 			glBindTexture(GL_TEXTURE_2D, m_renderState.texture0Handle);
+@@ -1962,7 +1994,7 @@
+ 		}
+ 	}
+ #else
+-	glDrawArrays(primitiveMode, 0, m_vertexBuffer.size());
++	glDrawArrays(primitiveMode, firstVertex, m_vertexBuffer.size());
+ #endif
+ 
+ 	m_drawCallCount++;

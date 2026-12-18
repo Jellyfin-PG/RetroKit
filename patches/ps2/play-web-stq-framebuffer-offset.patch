@@ -1,0 +1,14 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -1426,7 +1426,10 @@
+ 	m_vertexParams.texMatrix[0 + (0 * 4)] = texInfo.scaleRatioX;
+ 	m_vertexParams.texMatrix[1 + (1 * 4)] = texInfo.scaleRatioY;
+ 	m_vertexParams.texMatrix[2 + (2 * 4)] = 1;
+-	m_vertexParams.texMatrix[0 + (3 * 4)] = texInfo.offsetX;
++	// Framebuffer page offsets are in projected texture space. Apply them
++	// as offset * Q before interpolation so the fragment's S/Q division
++	// produces a constant offset, not an offset that changes with distance.
++	m_vertexParams.texMatrix[0 + (2 * 4)] = texInfo.offsetX;
+ 	m_vertexParams.texMatrix[3 + (3 * 4)] = 1;
+ 	m_validGlState &= ~GLSTATE_VERTEX_PARAMS;
+ 

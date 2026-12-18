@@ -4,7 +4,7 @@ import shutil
 import sys
 
 def overlay_web(web: Path) -> None:
-    root = Path(__file__).resolve().parent.parent / "patches"
+    root = Path(__file__).resolve().parent.parent / "patches" / "gamecube"
     worker_path = web / "host-worker.js"
     worker = worker_path.read_text(encoding="utf-8")
     if "retrokit-card-export" not in worker:

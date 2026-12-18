@@ -1,0 +1,165 @@
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.h
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.h
+@@ -448,6 +448,18 @@
+ 	bool m_streamAllocated = false;
+ #endif
+ 	Framework::OpenGl::CVertexArray m_primVertexArray;
++	void BindDrawVertices(GLuint buffer, GLuint vertexArray);
++#ifdef __EMSCRIPTEN__
++	void ApplyTextureSampling(GLuint texture, GLint min, GLint mag, GLint wrapS, GLint wrapT);
++	struct CachedTextureSampling
++	{
++		GLuint texture = 0;
++		GLint values[4] = {};
++	};
++	CachedTextureSampling m_samplingCache[256] = {};
++	GLuint m_boundDrawBuffer = static_cast<GLuint>(-1);
++	GLuint m_boundDrawVertexArray = static_cast<GLuint>(-1);
++#endif
+ 
+ 	VERTEX m_VtxBuffer[3];
+ 	int m_nVtxCount;
+--- a/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
++++ b/Source/gs/GSH_OpenGL/GSH_OpenGL.cpp
+@@ -131,6 +131,11 @@
+ 
+ void CGSH_OpenGL::ResetImpl()
+ {
++#ifdef __EMSCRIPTEN__
++	for(auto& entry : m_samplingCache) entry.texture = 0;
++	m_boundDrawBuffer = static_cast<GLuint>(-1);
++	m_boundDrawVertexArray = static_cast<GLuint>(-1);
++#endif
+ 	LoadPreferences();
+ 	m_textureCache.Flush();
+ 	PalCache_Flush();
+@@ -224,11 +229,13 @@
+ 
+ 		glActiveTexture(GL_TEXTURE0);
+ 		glBindTexture(GL_TEXTURE_2D, framebuffer->m_texture);
++#ifdef __EMSCRIPTEN__
++		ApplyTextureSampling(framebuffer->m_texture, GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
++#else
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-#if !defined(__EMSCRIPTEN__)
+ 		// PS2WEB(FASE 1C.2): GL_TEXTURE_SWIZZLE_R is not part of WebGL2 — this call only ever
+ 		// produced "Invalid enum value TEXTURE_SWIZZLE_R". Skipping it in wasm changes nothing.
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
+@@ -242,8 +249,7 @@
+ 		assert(m_presentTexCoordScaleUniform != -1);
+ 		glUniform2f(m_presentTexCoordScaleUniform, u1, v1);
+ 
+-		glBindBuffer(GL_ARRAY_BUFFER, m_presentVertexBuffer);
+-		glBindVertexArray(m_presentVertexArray);
++		BindDrawVertices(m_presentVertexBuffer, m_presentVertexArray);
+ 
+ #ifdef _DEBUG
+ 		m_presentProgram->Validate();
+@@ -1770,6 +1776,46 @@
+ 	m_vertexBuffer.clear();
+ }
+ 
++void CGSH_OpenGL::BindDrawVertices(GLuint buffer, GLuint vertexArray)
++{
++#ifdef __EMSCRIPTEN__
++	if(m_boundDrawBuffer != buffer)
++	{
++		glBindBuffer(GL_ARRAY_BUFFER, buffer);
++		m_boundDrawBuffer = buffer;
++	}
++	if(m_boundDrawVertexArray != vertexArray)
++	{
++		glBindVertexArray(vertexArray);
++		m_boundDrawVertexArray = vertexArray;
++	}
++#else
++	glBindBuffer(GL_ARRAY_BUFFER, buffer);
++	glBindVertexArray(vertexArray);
++#endif
++}
++
++#ifdef __EMSCRIPTEN__
++void CGSH_OpenGL::ApplyTextureSampling(GLuint texture, GLint min, GLint mag, GLint wrapS, GLint wrapT)
++{
++	// The pinned Emscripten WebGL layer gives new texture objects unique
++	// handles for the lifetime of the context. A collision is just a miss.
++	auto& entry = m_samplingCache[texture % 256];
++	const bool sameTexture = entry.texture == texture;
++	constexpr GLenum names[] = {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T};
++	const GLint values[] = {min, mag, wrapS, wrapT};
++	for(int i = 0; i < 4; ++i)
++	{
++		if(!sameTexture || entry.values[i] != values[i])
++		{
++			glTexParameteri(GL_TEXTURE_2D, names[i], values[i]);
++			entry.values[i] = values[i];
++		}
++	}
++	entry.texture = texture;
++}
++#endif
++
+ void CGSH_OpenGL::DoRenderPass()
+ {
+ #if defined(__EMSCRIPTEN__)
+@@ -1859,22 +1905,13 @@
+ 		//     — a likely source of the reported texture glitches. Fixing it belongs in the shader and
+ 		//     is a CORRECTNESS task, tracked separately; this patch only stops paying for the error.
+ 		if(m_renderState.texture0Handle != 0)
+-		{
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, m_renderState.texture0MinFilter);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, m_renderState.texture0MagFilter);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, m_renderState.texture0WrapS);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, m_renderState.texture0WrapT);
+-		}
++			ApplyTextureSampling(m_renderState.texture0Handle, m_renderState.texture0MinFilter,
++			                     m_renderState.texture0MagFilter, m_renderState.texture0WrapS, m_renderState.texture0WrapT);
+ 
+ 		glActiveTexture(GL_TEXTURE1);
+ 		glBindTexture(GL_TEXTURE_2D, m_renderState.texture1Handle);
+ 		if(m_renderState.texture1Handle != 0)
+-		{
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-		}
++			ApplyTextureSampling(m_renderState.texture1Handle, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+ #else
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, m_renderState.texture0MinFilter);
+ 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, m_renderState.texture0MagFilter);
+@@ -1904,7 +1941,11 @@
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_fragmentParamsBuffer);
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++	BindDrawVertices(m_primBuffer, m_primVertexArray);
++#else
+ 	glBindBuffer(GL_ARRAY_BUFFER, m_primBuffer);
++#endif
+ 	GLint firstVertex = 0;
+ #ifdef __EMSCRIPTEN__
+ 	// Append into a bounded stream buffer rather than replacing it for every
+@@ -1935,7 +1976,9 @@
+ #endif
+ 	}
+ 
++#ifndef __EMSCRIPTEN__
+ 	glBindVertexArray(m_primVertexArray);
++#endif
+ 
+ 	GLenum primitiveMode = GL_NONE;
+ 	switch(m_primitiveType)
+@@ -2084,8 +2127,7 @@
+ 	glUniform2f(m_copyToFbSrcSizeUniform, sizeX, sizeY);
+ 	glViewport(dstX0, dstY0, dstX1 - dstX0, dstY1 - dstY0);
+ 
+-	glBindBuffer(GL_ARRAY_BUFFER, m_copyToFbVertexBuffer);
+-	glBindVertexArray(m_copyToFbVertexArray);
++	BindDrawVertices(m_copyToFbVertexBuffer, m_copyToFbVertexArray);
+ 
+ #ifdef _DEBUG
+ 	m_copyToFbProgram->Validate();

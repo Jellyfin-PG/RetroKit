@@ -1,0 +1,124 @@
+--- a/Source/BasicBlock.h
++++ b/Source/BasicBlock.h
+@@ -115,6 +115,10 @@
+ #endif
+ 
+ 	void CopyFunctionFrom(const std::shared_ptr<CBasicBlock>& basicBlock);
++#ifdef __EMSCRIPTEN__
++	const uint128& GetCompiledEeSourceHash() const { return m_compiledEeSourceHash; }
++	void SetCompiledEeSourceHash(const uint128& hash) { m_compiledEeSourceHash = hash; }
++#endif
+ 
+ protected:
+ 	uint32 m_begin;
+@@ -123,6 +127,9 @@
+ 	CMIPS& m_context;
+ 
+ 	uint32 m_blockCompileHints = 0;
++#ifdef __EMSCRIPTEN__
++	uint128 m_compiledEeSourceHash = {};
++#endif
+ 
+ 	virtual void CompileProlog(CMipsJitter*);
+ 	virtual void CompileEpilog(CMipsJitter*, bool);
+--- a/Source/ee/EeExecutor.h
++++ b/Source/ee/EeExecutor.h
+@@ -36,6 +36,9 @@
+ 	void AttachExceptionHandlerToThread();
+ 
+ 	void Reset() override;
++#ifdef __EMSCRIPTEN__
++	void InvalidateChangedInstructionBlocks();
++#endif
+ 	void ClearActiveBlocksInRange(uint32, uint32, bool) override;
+ 
+ 	BasicBlockPtr BlockFactory(CMIPS&, uint32, uint32) override;
+--- a/Source/ee/EeExecutor.cpp
++++ b/Source/ee/EeExecutor.cpp
+@@ -136,6 +136,37 @@
+ 	CGenericMipsExecutor::Reset();
+ }
+ 
++#ifdef __EMSCRIPTEN__
++void CEeExecutor::InvalidateChangedInstructionBlocks()
++{
++	// The web build doesn't use native write-fault traps for executable
++	// pages. On a guest I-cache flush, retire only changed translations.
++	// Link and block-store edits are deferred until after the scan.
++	std::vector<std::pair<uint32, uint32>> dirty;
++	for(const auto& block : m_blocks)
++	{
++		const auto begin = block->GetBeginAddress();
++		const auto end = block->GetEndAddress();
++		if(begin >= PS2::EE_RAM_SIZE || end >= PS2::EE_RAM_SIZE) continue;
++		auto current = XXH3_128bits(m_ram + begin, end - begin + 4);
++		if(memcmp(&current, &block->GetCompiledEeSourceHash(), sizeof(current)) != 0)
++		{
++			dirty.emplace_back(begin, end + 4);
++		}
++	}
++	std::sort(dirty.begin(), dirty.end());
++	for(size_t i = 0; i < dirty.size();)
++	{
++		auto [begin, end] = dirty[i++];
++		while(i < dirty.size() && dirty[i].first <= end)
++		{
++			end = std::max(end, dirty[i++].second);
++		}
++		ClearActiveBlocksInRange(begin, end, false);
++	}
++}
++#endif
++
+ void CEeExecutor::ClearActiveBlocksInRange(uint32 start, uint32 end, bool executing)
+ {
+ 	uint32 rangeSize = end - start;
+@@ -208,12 +239,18 @@
+ 			{
+ 				auto result = std::make_shared<CEeBasicBlock>(context, start, end, m_blockCategory);
+ 				result->CopyFunctionFrom(basicBlock);
++#ifdef __EMSCRIPTEN__
++				result->SetCompiledEeSourceHash(hash);
++#endif
+ 				return result;
+ 			}
+ 		}
+ 	}
+ 
+ 	auto result = std::make_shared<CEeBasicBlock>(context, start, end, m_blockCategory);
++#ifdef __EMSCRIPTEN__
++	result->SetCompiledEeSourceHash(hash);
++#endif
+ 	if(blockFpRoundingModeOverride.has_value())
+ 	{
+ 		result->SetFpRoundingMode(blockFpRoundingModeOverride.value());
+--- a/Source/ee/PS2OS.cpp
++++ b/Source/ee/PS2OS.cpp
+@@ -4,6 +4,9 @@
+ #include <exception>
+ #include "string_format.h"
+ #include "PS2OS.h"
++#ifdef __EMSCRIPTEN__
++#include "EeExecutor.h"
++#endif
+ #include "StdStream.h"
+ #include "StdStreamUtils.h"
+ #ifdef __ANDROID__
+@@ -2883,11 +2886,14 @@
+ 	FRAMEWORK_MAYBE_UNUSED uint32 operationType = m_ee.m_State.nGPR[SC_PARAM0].nV[0];
+ #ifdef __EMSCRIPTEN__
+ 	// FlushCache(2) invalidates I-cache; (3) invalidates both caches. The
+-	// web JIT cannot rely on native write-protected code pages. Drop the
+-	// compiled EE code when the guest installs or overlays instructions.
++	// web JIT cannot rely on native write-protected code pages. Retire
++	// changed EE blocks when the guest installs or overlays instructions.
+ 	if(operationType == 2 || operationType == 3)
+ 	{
+-		m_ee.m_executor->Reset();
++		if(auto* executor = dynamic_cast<CEeExecutor*>(m_ee.m_executor.get()))
++		{
++			executor->InvalidateChangedInstructionBlocks();
++		}
+ 	}
+ #endif
+ }

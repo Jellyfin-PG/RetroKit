@@ -31,6 +31,7 @@ Unified, headless WebAssembly emulation runtime for modern web applications. Ret
 | :--- | :--- | :--- | :--- |
 | Sony PlayStation (PSX) | `pcsx_rearmed`, `mednafen_psx_hw` | Libretro | `.iso`, `.bin`, `.cue`, `.chd`, `.pbp` |
 | Sony PlayStation 2 (PS2) | `play` | Play! | `.iso`, `.bin`, `.chd`, `.cso`, `.isz` |
+| Nintendo GameCube | `dolphin` | Dolphin WebGPU | `.gcm`, `.rvz`, `.gcz`, `.wia`, `.iso`, `.ciso`, `.dol`, `.elf` |
 | Sony PlayStation Portable (PSP) | `ppsspp` | Libretro | `.iso`, `.cso`, `.pbp` |
 | Nintendo 3DS | `azahar` | Libretro | `.3ds`, `.3dsx`, `.cia`, `.cxi` |
 | Nintendo DS | `melonds`, `desmume` | Libretro | `.nds`, `.bin` |
@@ -277,7 +278,9 @@ await emu.load(romBuffer, {
 
 ## Custom Libretro WASM Cores
 
-RetroKit includes a RetroArch Emscripten patch (`patches/retroarch-emscripten.patch`) and a GitHub Actions workflow (`build-libretro-cores.yml`) that compiles Libretro WASM cores with:
+Core-specific patches live under `patches/<system>/`. Shared frontend patches are under `patches/shared/`.
+
+RetroKit includes a RetroArch Emscripten patch (`patches/shared/retroarch-emscripten.patch`) and a GitHub Actions workflow (`build-libretro-cores.yml`) that compiles Libretro WASM cores with:
 
 - Direct multi-player C input state injection (`_retrokit_set_joypad_button`, `_retrokit_set_analog_axis`, `_retrokit_set_input_active`, `_retro_set_controller_port_device`)
 - Live memory and SRAM exports (`_retro_get_memory_data`, `_retro_get_memory_size`, `_cmd_savefiles`, `cwrap`, `HEAPU8`)
@@ -310,3 +313,24 @@ npm test
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
+
+### Test the standalone release cores locally
+
+Run `npm run cores:standalone` (Python 3), then `npm run dev`. The staging
+command downloads verified `cores-latest` assets into the ignored
+`public/standalone/` directory and applies this checkout's JavaScript-only
+Dolphin integration. No upstream demo frontend is required.
+
+Choose PS2 or GameCube in the demo. With the API, disambiguate ISO files with
+`system: 'ps2'` or `system: 'gamecube'` (explicit cores `play` and `dolphin`).
+For deployment, host the staged files on the same origin with COOP/COEP, or
+configure `assetPaths.play` and `assetPaths.dolphin` to the corresponding
+runtime directories. GameCube requires WebGPU.
+
+Both adapters expose state-byte export/import and in-game memory-card maps
+via `kit.state` and `kit.sram`. Use the named file map from `getSram()` for
+imports. GameCube card import stops and reboots an active game before it uses
+the new card; pass `initialSram` to apply it before boot instead. Dolphin RAM
+reads are asynchronous and aren’t wired into the synchronous achievement
+evaluator. The currently published Dolphin binary does not expose native
+pause, cheats, disc swapping, or a verified achievements client.

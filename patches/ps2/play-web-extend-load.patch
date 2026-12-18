@@ -1,0 +1,15 @@
+--- a/Source/MA_MIPSIV_Templates.cpp
++++ b/Source/MA_MIPSIV_Templates.cpp
+@@ -80,6 +80,12 @@
+ 		    //Sign extend to whole 64-bits
+ 		    if(m_regSize == MIPS_REGSIZE_64)
+ 		    {
++#if defined(__EMSCRIPTEN__) && !defined(AOT_USE_CACHE) && !defined(AOT_BUILD_CACHE)
++			    // Write the architecturally updated low lane in one store.
++			    // The same byte/halfword adjustment happened just above.
++			    m_codeGen->PullExtended32ToRel64(offsetof(CMIPS, m_State.nGPR[m_nRT].nV[0]), traits.upper64BitSignExtend);
++			    return;
++#endif
+ 			    if(traits.upper64BitSignExtend)
+ 			    {
+ 				    m_codeGen->PushTop();

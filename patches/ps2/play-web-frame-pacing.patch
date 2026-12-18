@@ -1,0 +1,66 @@
+--- a/Source/FrameLimiter.cpp
++++ b/Source/FrameLimiter.cpp
+@@ -2,8 +2,10 @@
+ #include <cassert>
+ #include <thread>
+ #if defined(__EMSCRIPTEN__)
+-int g_ps2webLimiterMode = 1; // PS2WEB(15): 0 = upstream sleep-after-work, 1 = absolute deadline (default)
+ #include <atomic>
++// 0 = legacy sleep; 1 = original absolute pacing; 2 = no extra delay
++// when resynchronizing after a large overrun.
++std::atomic<int> g_ps2webLimiterMode{2};
+ extern std::atomic<bool> g_retrokitCaptureCpuTiming;
+ extern std::atomic<uint64_t> g_ps2webLimiterNs; // PS2WEB(15): host time spent in EndFrame (sleep + spin)
+ namespace
+@@ -55,8 +57,9 @@
+ 	assert(m_frameStarted);
+ #if defined(__EMSCRIPTEN__)
+ 	Ps2webLimTimer _ps2webLimTimer;
+-	// PS2WEB(15): runtime A/B: setLimiterMode(0) = upstream algorithm below, 1 (default) = absolute deadline.
+-	if(g_ps2webLimiterMode != 0)
++	// PS2WEB(15): compare legacy sleep with the two absolute pacing modes.
++	const auto limiterMode = g_ps2webLimiterMode.load(std::memory_order_relaxed);
++	if(limiterMode != 0)
+ 	// PS2WEB(15): the upstream algorithm sleeps (target - avg work time) AFTER the work, in 250us
+ 	// slices, and never looks at how long the sleep actually took. In a browser worker a timed
+ 	// futex wait wakes late (scheduling + timer granularity), and that lateness is never paid back:
+@@ -76,10 +79,16 @@
+ 		// followed slept instead of repaying it -> 88% with 28% of the EE thread idle. 10 frames
+ 		// (200 ms at PAL) lets a hitch be repaid with a short, imperceptible >100% burst; beyond that
+ 		// (loading, JIT warmup) we resync instead of chasing.
+-		if(!m_ps2webDeadlineValid || (now > (m_ps2webDeadline + m_minFrameDuration * 10)))
++		if(!m_ps2webDeadlineValid)
+ 		{
+ 			m_ps2webDeadline = now;
+ 			m_ps2webDeadlineValid = true;
++		}
++		else if(now > (m_ps2webDeadline + m_minFrameDuration * 10))
++		{
++			// This frame has already missed its deadline. Drop the stale
++			// debt without asking the worker to sleep another frame.
++			m_ps2webDeadline = limiterMode == 2 ? now - m_minFrameDuration : now;
+ 		}
+ 		m_ps2webDeadline += m_minFrameDuration;
+ 		// A timed wait in a worker can wake far later than asked (measured up to ~20 ms late on a
+--- a/Source/ui_js/Main.cpp
++++ b/Source/ui_js/Main.cpp
+@@ -211,7 +211,7 @@
+ }
+ double getVblanks() { return static_cast<double>(g_ps2webVblanks.load(std::memory_order_relaxed)); }
+ int getCrtFrameRate() { return (g_virtualMachine && g_virtualMachine->GetGSHandler()) ? static_cast<int>(g_virtualMachine->GetGSHandler()->GetCrtFrameRate()) : 60; }
+-extern int g_ps2webLimiterMode; // PS2WEB(15), FrameLimiter.cpp
++extern std::atomic<int> g_ps2webLimiterMode; // PS2WEB(15), FrameLimiter.cpp
+ 
+ #if !defined(AOT_USE_CACHE) && !defined(DEBUGGER_INCLUDED)
+ std::atomic<int32_t> g_retrokitEePairMode{1}; // enabled for EE only
+@@ -235,8 +235,8 @@
+ double retrokitEePairFused() { return static_cast<double>(g_retrokitEePairFused.load(std::memory_order_relaxed)); }
+ #endif
+ 
+-void setLimiterMode(int m) { g_ps2webLimiterMode = (m != 0) ? 1 : 0; }
+-int getLimiterMode() { return g_ps2webLimiterMode; }
++void setLimiterMode(int m) { g_ps2webLimiterMode.store(m == 2 ? 2 : ((m != 0) ? 1 : 0), std::memory_order_relaxed); }
++int getLimiterMode() { return g_ps2webLimiterMode.load(std::memory_order_relaxed); }
+ int getFrameLimit() { return CAppConfig::GetInstance().GetPreferenceBoolean(PREF_PS2_LIMIT_FRAMERATE) ? 1 : 0; }
+ // 0 = waiting for the GS thread, 1 = GS up (JS must call initVmPhase2), 2 = ready.
+ int getVmInitState() { return g_ps2webVmReady.load(); }

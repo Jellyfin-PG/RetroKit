@@ -1,0 +1,86 @@
+--- a/Source/ee/COP_VU.cpp
++++ b/Source/ee/COP_VU.cpp
+@@ -6,6 +6,20 @@
+ #include "../MemoryUtils.h"
+ #include "offsetof_def.h"
+ #include "Vpu.h"
++
++#ifdef __EMSCRIPTEN__
++// The browser JIT cannot pass a 128-bit host function operand. Transfer the
++// register in C++, using the same alignment and memory-map logic as native.
++extern "C" void RetroKitLoadVuQuad(CMIPS* context, uint32 address, uint32 reg)
++{
++	context->m_State.nCOP2[reg] = MemoryUtils_GetQuadProxy(context, address);
++}
++
++extern "C" void RetroKitStoreVuQuad(CMIPS* context, uint32 address, uint32 reg)
++{
++	MemoryUtils_SetQuadProxy(context, context->m_State.nCOP2[reg], address);
++}
++#endif
+ 
+ #undef MAX
+ 
+@@ -105,7 +119,14 @@
+ 		}
+ 		else
+ 		{
++#ifdef __EMSCRIPTEN__
++			m_codeGen->PushCtx();
++			ComputeMemAccessAddrNoXlat();
++			m_codeGen->PushCst(m_nFT);
++			m_codeGen->Call(reinterpret_cast<void*>(&RetroKitLoadVuQuad), 3, Jitter::CJitter::RETURN_VALUE_NONE);
++#else
+ 			m_codeGen->Break();
++#endif
+ 		}
+ 	}
+ 	m_codeGen->EndIf();
+@@ -139,7 +160,14 @@
+ 		}
+ 		else
+ 		{
++#ifdef __EMSCRIPTEN__
++			m_codeGen->PushCtx();
++			ComputeMemAccessAddrNoXlat();
++			m_codeGen->PushCst(m_nFT);
++			m_codeGen->Call(reinterpret_cast<void*>(&RetroKitStoreVuQuad), 3, Jitter::CJitter::RETURN_VALUE_NONE);
++#else
+ 			m_codeGen->Break();
++#endif
+ 		}
+ 	}
+ 	m_codeGen->EndIf();
+--- a/Source/ui_js/Ps2VmJs.cpp
++++ b/Source/ui_js/Ps2VmJs.cpp
+@@ -4,6 +4,9 @@
+ #include "BasicBlock.h"
+ #include "PS2VM_Preferences.h"
+ #include "AppConfig.h"
++
++extern "C" void RetroKitLoadVuQuad(CMIPS*, uint32, uint32);
++extern "C" void RetroKitStoreVuQuad(CMIPS*, uint32, uint32);
+ 
+ extern "C" uint32 LWL_Proxy(uint32, uint32, CMIPS*);
+ extern "C" uint32 LWR_Proxy(uint32, uint32, CMIPS*);
+@@ -40,6 +43,9 @@
+ 
+ 	Jitter::CWasmFunctionRegistry::RegisterFunction(reinterpret_cast<uintptr_t>(&SDL_Proxy), "_SDL_Proxy", "viji");
+ 	Jitter::CWasmFunctionRegistry::RegisterFunction(reinterpret_cast<uintptr_t>(&SDR_Proxy), "_SDR_Proxy", "viji");
++
++	Jitter::CWasmFunctionRegistry::RegisterFunction(reinterpret_cast<uintptr_t>(&RetroKitLoadVuQuad), "_RetroKitLoadVuQuad", "viii");
++	Jitter::CWasmFunctionRegistry::RegisterFunction(reinterpret_cast<uintptr_t>(&RetroKitStoreVuQuad), "_RetroKitStoreVuQuad", "viii");
+ 
+ 	CPS2VM::CreateVM();
+ }
+--- a/Source/ui_js/CMakeLists.txt
++++ b/Source/ui_js/CMakeLists.txt
+@@ -55,7 +55,7 @@
+ target_link_options(Play PRIVATE "-sMODULARIZE=1")
+ target_link_options(Play PRIVATE "-sEXPORT_ES6=1")
+ target_link_options(Play PRIVATE "-sUSE_ES6_IMPORT_META=0")
+-target_link_options(Play PRIVATE "-sEXPORTED_FUNCTIONS=['_main', '_initVm', '_initVmPhase2', '_EmptyBlockHandler', '_MemoryUtils_GetByteProxy', '_MemoryUtils_GetHalfProxy', '_MemoryUtils_GetWordProxy', '_MemoryUtils_GetDoubleProxy', '_MemoryUtils_SetByteProxy', '_MemoryUtils_SetHalfProxy', '_MemoryUtils_SetWordProxy', '_MemoryUtils_SetDoubleProxy', '_LWL_Proxy', '_LWR_Proxy', '_LDL_Proxy', '_LDR_Proxy', '_SWL_Proxy', '_SWR_Proxy', '_SDL_Proxy', '_SDR_Proxy']")
++target_link_options(Play PRIVATE "-sEXPORTED_FUNCTIONS=['_main', '_initVm', '_initVmPhase2', '_EmptyBlockHandler', '_MemoryUtils_GetByteProxy', '_MemoryUtils_GetHalfProxy', '_MemoryUtils_GetWordProxy', '_MemoryUtils_GetDoubleProxy', '_MemoryUtils_SetByteProxy', '_MemoryUtils_SetHalfProxy', '_MemoryUtils_SetWordProxy', '_MemoryUtils_SetDoubleProxy', '_LWL_Proxy', '_LWR_Proxy', '_LDL_Proxy', '_LDR_Proxy', '_SWL_Proxy', '_SWR_Proxy', '_SDL_Proxy', '_SDR_Proxy', '_RetroKitLoadVuQuad', '_RetroKitStoreVuQuad']")
+ target_link_options(Play PRIVATE "-sEXPORTED_RUNTIME_METHODS=['ccall', 'FS', 'wasmMemory']")
+ target_link_options(Play PRIVATE "-sFORCE_FILESYSTEM")
+ target_link_options(Play PRIVATE "-sALLOW_TABLE_GROWTH")

@@ -1,0 +1,118 @@
+--- a/include/Jitter.h
++++ b/include/Jitter.h
+@@ -118,6 +118,13 @@
+ 		void Load64FromRefIdx(size_t = sizeof(uint64));
+ 		void LoadRefFromRef();
+ 		void LoadRefFromRefIdx();
++		// This reference never denotes a CMIPS field. The Wasm emitter maps it
++		// to a private function local, with relative-reference IR lifetime rules.
++		static constexpr uint32 WASM_PAGE_LOCAL_REF = 0x7FFF0000;
++#ifdef __EMSCRIPTEN__
++		void LoadRefFromRefIdxToPageLocal();
++		void PushPageLocalRef();
++#endif
+ 		void StoreAtRef();
+ 		void StoreAtRefIdx(size_t = sizeof(uint32));
+ 		void Store8AtRef();
+--- a/src/Jitter.cpp
++++ b/src/Jitter.cpp
+@@ -581,6 +581,23 @@
+ 	m_shadow.Push(tempSym);
+ }
+ 
++#ifdef __EMSCRIPTEN__
++void CJitter::LoadRefFromRefIdxToPageLocal()
++{
++	STATEMENT statement;
++	statement.op = OP_LOADFROMREF;
++	statement.jmpCondition = static_cast<CONDITION>(m_codeGen->GetPointerSize());
++	statement.src2 = MakeSymbolRef(m_shadow.Pull());
++	statement.src1 = MakeSymbolRef(m_shadow.Pull());
++	statement.dst = MakeSymbolRef(MakeSymbol(SYM_REL_REFERENCE, WASM_PAGE_LOCAL_REF));
++	InsertStatement(statement);
++}
++void CJitter::PushPageLocalRef()
++{
++	PushRelRef(WASM_PAGE_LOCAL_REF);
++}
++#endif
++
+ void CJitter::StoreAtRef()
+ {
+ 	STATEMENT statement;
+--- a/src/Jitter_CodeGen_Wasm.cpp
++++ b/src/Jitter_CodeGen_Wasm.cpp
+@@ -1,4 +1,5 @@
+ #include "Jitter_CodeGen_Wasm.h"
++#include "Jitter.h"
+ 
+ #include <stdexcept>
+ #include <set>
+@@ -303,6 +304,7 @@
+ 	m_labelFlows.clear();
+ 	m_temporaryLocations.clear();
+ 	m_localI32Count = 0;
++	m_pageLocal = 0;
+ 	m_localI64Count = 0;
+ 	m_localF32Count = 0;
+ 	m_localV128Count = 0;
+@@ -665,6 +667,13 @@
+ 		statement.VisitOperands(
+ 		    [this](const SymbolRefPtr& symbolRef, bool isDef) {
+ 			    auto symbol = symbolRef->GetSymbol();
++			    if(symbol->m_type == SYM_REL_REFERENCE && symbol->m_valueLow == CJitter::WASM_PAGE_LOCAL_REF)
++			    {
++				    // Slot zero is the context parameter. Reserve one i32 local
++				    // only for generated functions that use checked pages.
++				    if(m_pageLocal == 0) m_pageLocal = ++m_localI32Count;
++				    return;
++			    }
+ 			    if(!symbol->IsTemporary()) return;
+ 			    auto temporaryInstance = std::make_pair(symbol->m_type, symbol->m_stackLocation);
+ 			    if(m_temporaryLocations.find(temporaryInstance) != std::end(m_temporaryLocations)) return;
+@@ -798,6 +807,13 @@
+ 
+ void CCodeGen_Wasm::PushRelativeRef(CSymbol* symbol)
+ {
++	if(symbol->m_valueLow == CJitter::WASM_PAGE_LOCAL_REF)
++	{
++		assert(m_pageLocal != 0);
++		m_functionStream.Write8(Wasm::INST_LOCAL_GET);
++		CWasmModuleBuilder::WriteULeb128(m_functionStream, m_pageLocal);
++		return;
++	}
+ 	PushRelativeRefAddress(symbol);
+ 
+ 	m_functionStream.Write8(Wasm::INST_I32_LOAD);
+@@ -877,6 +893,9 @@
+ {
+ 	switch(symbol->m_type)
+ 	{
++	case SYM_REL_REFERENCE:
++		assert(symbol->m_valueLow == CJitter::WASM_PAGE_LOCAL_REF && m_pageLocal != 0);
++		break;
+ 	case SYM_RELATIVE:
+ 	case SYM_RELATIVE64:
+ 	case SYM_RELATIVE128:
+@@ -899,6 +918,11 @@
+ {
+ 	switch(symbol->m_type)
+ 	{
++	case SYM_REL_REFERENCE:
++		assert(symbol->m_valueLow == CJitter::WASM_PAGE_LOCAL_REF && m_pageLocal != 0);
++		m_functionStream.Write8(Wasm::INST_LOCAL_SET);
++		CWasmModuleBuilder::WriteULeb128(m_functionStream, m_pageLocal);
++		break;
+ 	case SYM_RELATIVE:
+ 		m_functionStream.Write8(Wasm::INST_I32_STORE);
+ 		m_functionStream.Write8(0x02);
+--- a/include/Jitter_CodeGen_Wasm.h
++++ b/include/Jitter_CodeGen_Wasm.h
+@@ -254,6 +254,7 @@
+ 		std::map<std::string, uint32> m_signatures;
+ 		std::map<TemporaryInstance, uint32> m_temporaryLocations;
+ 		uint32 m_localI32Count = 0;
++		uint32 m_pageLocal = 0;
+ 		uint32 m_localI64Count = 0;
+ 		uint32 m_localF32Count = 0;
+ 		uint32 m_localV128Count = 0;

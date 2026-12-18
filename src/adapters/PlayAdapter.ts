@@ -1,53 +1,17 @@
 import type {
   CoreCapabilities,
   CoreOptionDefinition,
+  FrameMetrics,
   GameLoadOptions,
 } from '../core/types';
 import { BaseCoreBridge } from './BaseCoreBridge';
 import type { AdapterContext } from './ICoreAdapter';
+import { PlayDiscImageDevice } from './PlayDiscImageDevice';
 
 interface KeyMapInfo {
   code: string;
   key: string;
   keyCode: number;
-}
-
-class DiscImageDevice {
-  private module: any;
-  private doneFlag = false;
-  private file: Blob | File | null = null;
-
-  constructor(mod: any) {
-    this.module = mod;
-  }
-
-  public read(destPtr: number, position: number, length: number): void {
-    if (!this.file) return;
-    this.doneFlag = false;
-    this.file
-      .slice(position, position + length)
-      .arrayBuffer()
-      .then((buf) => {
-        this.module.HEAPU8.set(new Uint8Array(buf), destPtr);
-        this.doneFlag = true;
-      })
-      .catch((err) => {
-        console.error('[PlayAdapter] Error reading disc chunk:', err);
-        this.doneFlag = true;
-      });
-  }
-
-  public getFileSize(): number {
-    return this.file ? this.file.size : 0;
-  }
-
-  public isDone(): boolean {
-    return this.doneFlag;
-  }
-
-  public setFile(file: Blob | File): void {
-    this.file = file;
-  }
 }
 
 /**
@@ -61,19 +25,24 @@ export class PlayAdapter extends BaseCoreBridge {
   public readonly system = 'ps2';
   public readonly capabilities: CoreCapabilities = {
     saveStates: false,
+    pause: false,
     sram: true,
-    cheats: true,
+    cheats: false,
     coreOptions: true,
-    multiDisc: true,
+    multiDisc: false,
     shaders: false,
     rewind: false,
-    variableSpeed: true,
+    variableSpeed: false,
     maxPlayers: 2,
     pointer: false,
   };
 
   private _playModule: any = null;
   private _romBlob: Blob | null = null;
+  private _stateBusy = false;
+  private _frameSample?: { time: number; frames?: number; vblanks?: number };
+  private _bootFileName: string | null = null;
+  private _discDevice: PlayDiscImageDevice | null = null;
   private _mcMemory = new Map<string, Uint8Array>();
 
   private readonly PS2_KEY_MAP: Record<number, KeyMapInfo> = {
@@ -142,15 +111,8 @@ export class PlayAdapter extends BaseCoreBridge {
       (window as any).Module = this._playModule;
     }
 
-    this._playModule.discImageDevice = new DiscImageDevice(this._playModule);
-
-    if (
-      options?.initialSram &&
-      typeof options.initialSram === 'object' &&
-      !(options.initialSram instanceof Uint8Array)
-    ) {
-      await this.rawSetSram(options.initialSram);
-    }
+    this._discDevice = new PlayDiscImageDevice(this._playModule);
+    this._playModule.discImageDevice = this._discDevice;
 
     // Two-phase VM init required by Play! WebAssembly (GS pthread + EE mailbox)
     if (typeof this._playModule.ccall === 'function') {
@@ -182,29 +144,43 @@ export class PlayAdapter extends BaseCoreBridge {
       }
     }
 
-    if (fileName.toLowerCase().endsWith('.elf')) {
-      const buf = await this._romBlob.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      const stream = this._playModule.FS.open(fileName, 'w+');
-      this._playModule.FS.write(stream, bytes, 0, bytes.length, 0);
-      this._playModule.FS.close(stream);
-      if (typeof this._playModule.bootElf === 'function') {
-        this._playModule.bootElf(fileName);
-      }
-    } else {
-      this._playModule.discImageDevice.setFile(this._romBlob);
-      if (typeof this._playModule.bootDiscImage === 'function') {
-        this._playModule.bootDiscImage(fileName);
-      } else if (typeof this._playModule._bootDiscImage === 'function') {
-        this._playModule._bootDiscImage(fileName);
-      }
+    if (options?.initialSram && !(await this.rawSetSram(options.initialSram))) {
+      throw new Error('Could not restore the Play! memory card before boot.');
     }
 
+    if (fileName.toLowerCase().endsWith('.elf')) {
+      const bytes = new Uint8Array(await this._romBlob.arrayBuffer());
+      this._playModule.FS.writeFile(fileName, bytes);
+    } else {
+      await this._discDevice.setFile(this._romBlob);
+    }
+    this._bootFileName = fileName;
+    this._bootGame();
+    this.start();
+  }
+
+  private _bootGame(): void {
+    const mod = this._playModule;
+    const fileName = this._bootFileName;
+    if (!mod || !fileName) throw new Error('No PS2 game is loaded.');
+    if (fileName.toLowerCase().endsWith('.elf')) {
+      mod.bootElf(fileName);
+    } else if (typeof mod.bootDiscImage === 'function') {
+      mod.bootDiscImage(fileName);
+    } else {
+      mod._bootDiscImage(fileName);
+    }
+  }
+
+  public override async restart(): Promise<void> {
+    this._playModule?.retrokitResetInput?.();
+    this._bootGame();
     this.start();
   }
 
   public override start(): void {
     super.start();
+    this._readFrameSample(performance.now());
     if (
       this._playModule &&
       typeof this._playModule.resumeMainLoop === 'function'
@@ -229,6 +205,7 @@ export class PlayAdapter extends BaseCoreBridge {
 
   public override resume(): void {
     super.resume();
+    this._readFrameSample(performance.now());
     if (
       this._playModule &&
       typeof this._playModule.resumeMainLoop === 'function'
@@ -240,6 +217,7 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override async stop(): Promise<void> {
+    this._playModule?.retrokitResetInput?.();
     await super.stop();
     if (
       this._playModule &&
@@ -268,12 +246,71 @@ export class PlayAdapter extends BaseCoreBridge {
         } catch (_) {}
       }
       this._playModule = null;
+      this.capabilities.pause = false;
+      this.capabilities.saveStates = false;
     }
+    this._discDevice?.dispose();
+    this._discDevice = null;
     this._romBlob = null;
+    this._bootFileName = null;
     this._mcMemory.clear();
   }
 
+  private _readFrameSample(time: number) {
+    const core = this._playModule;
+    const sample = {
+      time,
+      frames: core?.getTotalFrames?.() as number | undefined,
+      vblanks: core?.getVblanks?.() as number | undefined,
+    };
+    this._frameSample = sample;
+    return sample;
+  }
+
+  public rawGetFrameMetrics(now = performance.now()): FrameMetrics {
+    const before = this._frameSample;
+    if (before && now <= before.time) return { fps: Number.NaN };
+    const after = this._readFrameSample(now);
+    const rate = (a?: number, b?: number) => {
+      if (
+        !before ||
+        a === undefined ||
+        b === undefined ||
+        !Number.isInteger(a) ||
+        !Number.isInteger(b)
+      ) {
+        return undefined;
+      }
+      // The GS export is signed; the underlying counter is uint32.
+      const count = (b - a) >>> 0;
+      return count < 0x80000000
+        ? (count * 1000) / (now - before.time)
+        : undefined;
+    };
+    const target = this._playModule?.getCrtFrameRate?.();
+    return {
+      fps: rate(before?.frames, after.frames) ?? Number.NaN,
+      vblanksPerSecond: rate(before?.vblanks, after.vblanks),
+      targetVblanksPerSecond:
+        Number.isFinite(target) && target > 0 ? target : undefined,
+    };
+  }
+
+  public override rawGetFps(): number {
+    return this.rawGetFrameMetrics().fps;
+  }
+
   // --- Memory Cards (mc0 / mc1) ---
+  private _getMemoryCardPath(slot: 0 | 1): string {
+    const mod = this._playModule;
+    const configured = mod?.retrokitGetMemoryCardPath?.(slot);
+    if (configured) return configured;
+    const native = '/home/web_user/.local/share/Play Data Files/vfs';
+    return mod?.FS?.analyzePath(native).exists
+      ? `${native}/mc${slot}`
+      : `/work/mc${slot}`;
+  }
+
   public override async rawGetSram(): Promise<Record<
     string,
     Uint8Array
@@ -281,46 +318,59 @@ export class PlayAdapter extends BaseCoreBridge {
     if (!this._playModule || !this._playModule.FS) return null;
 
     const fs = this._playModule.FS;
-    const result: Record<string, Uint8Array> = {};
-
-    const mcDir = '/work/mc0';
-    try {
-      if (fs.analyzePath(mcDir).exists) {
-        const files: string[] = fs.readdir(mcDir);
-        for (const file of files) {
-          if (file === '.' || file === '..') continue;
-          const fullPath = `${mcDir}/${file}`;
-          try {
-            const data = fs.readFile(fullPath);
-            result[file] = new Uint8Array(data);
-          } catch (_) {}
-        }
+    const result = new Map<string, Uint8Array>();
+    const visit = (directory: string, relative: string) => {
+      if (!fs.analyzePath(directory).exists) return;
+      for (const name of fs.readdir(directory) as string[]) {
+        if (name === '.' || name === '..') continue;
+        const path = `${directory}/${name}`;
+        const key = `${relative}${name}`;
+        const mode = fs.lstat(path).mode;
+        if (fs.isDir(mode)) visit(path, `${key}/`);
+        else if (fs.isFile(mode))
+          // Emscripten binary reads already return a newly allocated copy.
+          result.set(key, fs.readFile(path, { encoding: 'binary' }));
       }
-    } catch (_) {}
-
-    return Object.keys(result).length > 0 ? result : null;
+    };
+    try {
+      visit(this._getMemoryCardPath(0), '');
+      visit(this._getMemoryCardPath(1), 'mc1/');
+      return result.size ? Object.fromEntries(result) : null;
+    } catch (error) {
+      this.context?.onLog?.(String(error), 'warn');
+      return null;
+    }
   }
 
   public override async rawSetSram(
     data: Uint8Array | Record<string, Uint8Array>,
   ): Promise<boolean> {
-    if (!this._playModule || !this._playModule.FS) return false;
-    if (data instanceof Uint8Array) return false;
-
+    if (!this._playModule?.FS || data instanceof Uint8Array) return false;
     const fs = this._playModule.FS;
-    const mcDir = '/work/mc0';
-    try {
-      if (!fs.analyzePath(mcDir).exists) {
-        fs.mkdir('/work');
-        fs.mkdir(mcDir);
-      }
+    const entries = Object.entries(data);
+    if (
+      entries.some(
+        ([name, bytes]) =>
+          !(bytes instanceof Uint8Array) ||
+          /[\\:]/.test(name) ||
+          Array.from(name).some((char) => char.charCodeAt(0) < 32) ||
+          name
+            .split('/')
+            .some((part) => !part || part === '.' || part === '..'),
+      )
+    )
+      return false;
 
-      for (const [fileName, fileData] of Object.entries(data)) {
-        fs.writeFile(`${mcDir}/${fileName}`, fileData);
+    try {
+      for (const [name, bytes] of entries) {
+        const slot = name.startsWith('mc1/') ? 1 : 0;
+        const path = `${this._getMemoryCardPath(slot)}/${slot ? name.slice(4) : name}`;
+        fs.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+        fs.writeFile(path, bytes);
       }
       return true;
-    } catch (e) {
-      console.warn('[PlayAdapter] Failed to restore memory card:', e);
+    } catch (error) {
+      this.context?.onLog?.(String(error), 'warn');
       return false;
     }
   }
@@ -333,51 +383,120 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override getSramPath(): string {
-    return '/work/mc0';
+    return this._getMemoryCardPath(0);
   }
 
   // --- Core Options ---
+  private _frameLimit = true;
+
   public override rawGetOptions(): CoreOptionDefinition[] {
     return [
       {
-        id: 'widescreen',
-        label: 'Widescreen (16:9)',
+        id: 'frameLimiter',
+        label: 'Frame limiter',
         type: 'boolean',
         choices: [
-          { value: 'true', label: 'Enabled' },
-          { value: 'false', label: 'Disabled' },
-        ],
-        defaultValue: 'false',
-        currentValue: 'false',
-      },
-      {
-        id: 'fastboot',
-        label: 'Fast Boot (Skip BIOS)',
-        type: 'boolean',
-        choices: [
-          { value: 'true', label: 'Enabled' },
-          { value: 'false', label: 'Disabled' },
+          { value: 'true', label: 'On' },
+          { value: 'false', label: 'Off' },
         ],
         defaultValue: 'true',
-        currentValue: 'true',
+        currentValue: this._frameLimit ? 'true' : 'false',
       },
     ];
   }
 
   public override rawSetOption(key: string, value: string): void {
-    if (this._playModule && typeof this._playModule.setOption === 'function') {
-      try {
-        this._playModule.setOption(key, value);
-      } catch (_) {}
+    if (key !== 'frameLimiter' || (value !== 'true' && value !== 'false'))
+      return;
+    this._frameLimit = value === 'true';
+    this._playModule?.setFrameLimit?.(this._frameLimit ? 1 : 0);
+  }
+
+  public override rawGetMemorySize(): number {
+    return this._playModule?.retrokitGetRamSize?.() ?? 0;
+  }
+
+  public override rawReadMemory(
+    address: number,
+    length: number,
+  ): Uint8Array | null {
+    const mod = this._playModule;
+    const ptr = mod?.retrokitGetRamPointer?.();
+    const size = this.rawGetMemorySize();
+    if (
+      !ptr ||
+      !Number.isSafeInteger(address) ||
+      !Number.isSafeInteger(length) ||
+      address < 0 ||
+      length < 0 ||
+      address > size ||
+      length > size - address
+    )
+      return null;
+    // Fetch a fresh view every time; PS2WEB grows its shared Wasm memory.
+    const memory = mod.wasmMemory?.buffer ?? mod.HEAPU8?.buffer;
+    if (!memory || ptr + address + length > memory.byteLength) return null;
+    return new Uint8Array(memory, ptr + address, length).slice();
+  }
+
+  public override async rawSaveState(): Promise<Uint8Array | null> {
+    const result = await this._transferState();
+    return result instanceof Uint8Array ? result : null;
+  }
+
+  public override async rawLoadState(data: Uint8Array): Promise<boolean> {
+    return (await this._transferState(data)) === true;
+  }
+
+  private async _transferState(
+    data?: Uint8Array,
+  ): Promise<Uint8Array | boolean | null> {
+    const mod = this._playModule;
+    if (!mod || !this.capabilities.saveStates || this._stateBusy) return null;
+
+    const path = '/work/retrokit-state.tmp';
+    this._stateBusy = true;
+    let pending = false;
+    try {
+      if (data) mod.FS.writeFile(path, data);
+      if (!mod.retrokitBeginState(path, data !== undefined)) return null;
+      pending = true;
+      while (this._playModule === mod) {
+        const status = mod.retrokitPollState();
+        if (status !== 0) {
+          pending = false;
+          if (status !== 1) return null;
+          return data ? true : mod.FS.readFile(path);
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 16));
+      }
+      return null;
+    } catch (error) {
+      this.context?.onLog?.(`Play! save state: ${String(error)}`, 'error');
+      return null;
+    } finally {
+      // Don't unlink the file underneath an in-flight VM task.
+      if (!pending) {
+        try {
+          mod.FS.unlink(path);
+        } catch {
+          // The native operation may have failed before creating the file.
+        }
+      }
+      this._stateBusy = false;
     }
   }
 
-  // --- Input ---
   public override rawSendButton(
-    _player: number,
+    player: number,
     buttonId: number,
     pressed: boolean,
   ): void {
+    if (this._playModule?.retrokitSetButton) {
+      this._playModule.retrokitSetButton(player, buttonId, pressed);
+      return;
+    }
+    if (player !== 0) return;
     if (this._playModule?.sendGamepadButton) {
       this._playModule.sendGamepadButton(buttonId, pressed);
       return;
@@ -390,10 +509,20 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override rawSendAxis(
-    _player: number,
+    player: number,
     axisId: number,
     value: number,
   ): void {
+    if (this._playModule?.retrokitSetAxis && Number.isFinite(value)) {
+      const axis = Math.max(-1, Math.min(1, value));
+      this._playModule.retrokitSetAxis(
+        player,
+        axisId,
+        Math.round(axis * (axis < 0 ? 32768 : 32767)),
+      );
+      return;
+    }
+    if (player !== 0) return;
     if (this._playModule?.sendGamepadAxis) {
       this._playModule.sendGamepadAxis(axisId, value);
       return;
@@ -450,13 +579,14 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   private async _instantiatePlayRuntime(): Promise<void> {
-    const configured =
-      this.context?.assetPaths?.play || this.context?.assetBaseUrl;
+    const configured = this.context?.assetBaseUrl;
     const baseUrl =
-      configured && !configured.includes('libretro') && configured !== '/cores'
-        ? configured
-        : '/play-cores';
-    const playJsUrl = `${baseUrl.replace(/\/$/, '')}/Play.js`;
+      configured && configured !== '/cores' ? configured : '/standalone/play';
+    const runtimeBase = new URL(
+      `${baseUrl.replace(/\/$/, '')}/`,
+      document.baseURI,
+    );
+    const playJsUrl = new URL('Play.js', runtimeBase).href;
 
     // Play! WebAssembly core hardcodes #outputCanvas as its WebGL2 rendering target at 640x448
     if (this.context?.canvas) {
@@ -468,7 +598,7 @@ export class PlayAdapter extends BaseCoreBridge {
     const moduleOverrides: any = {
       canvas: this.context?.canvas,
       mainScriptUrlOrBlob: playJsUrl,
-      locateFile: (path: string) => `${baseUrl.replace(/\/$/, '')}/${path}`,
+      locateFile: (path: string) => new URL(path, runtimeBase).href,
       preRun: [
         (mod: any) => {
           if (mod.FS) {
@@ -499,6 +629,14 @@ export class PlayAdapter extends BaseCoreBridge {
         mod.FS.mkdir('/work');
       } catch (_) {}
       this._playModule = mod;
+      this.capabilities.pause =
+        typeof mod.pauseMainLoop === 'function' &&
+        typeof mod.resumeMainLoop === 'function';
+      this.capabilities.coreOptions = typeof mod.setFrameLimit === 'function';
+      mod.setFrameLimit?.(this._frameLimit ? 1 : 0);
+      this.capabilities.saveStates =
+        typeof mod.retrokitBeginState === 'function' &&
+        typeof mod.retrokitPollState === 'function';
     } catch (err: any) {
       const msg = `Failed to load Play! PS2 runtime from "${playJsUrl}": ${err?.message || err}`;
       console.error('[PlayAdapter]', msg, err);

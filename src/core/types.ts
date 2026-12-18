@@ -5,6 +5,9 @@ export interface CoreCapabilities {
   /** Execution snapshot save states (CPU/RAM/VRAM freeze) */
   saveStates: boolean;
 
+  /** Native pause/resume availability; omitted for historically supported cores. */
+  pause?: boolean;
+
   /** Physical in-game battery RAM (.srm, .sav, MC0, .sol) */
   sram: boolean;
 
@@ -40,11 +43,19 @@ export interface CoreMetadata {
   id: string;
   name: string;
   system: string;
-  family: 'libretro' | 'play' | 'ruffle' | 'pico8' | 'emulatorjs' | 'love';
+  family:
+    | 'libretro'
+    | 'play'
+    | 'ruffle'
+    | 'pico8'
+    | 'emulatorjs'
+    | 'love'
+    | 'dolphin';
   extensions: string[];
   capabilities: CoreCapabilities;
   needsThreads?: boolean;
   needsWebGL2?: boolean;
+  needsWebGPU?: boolean;
   assetFile?: string;
   wasmFile?: string;
 }
@@ -55,6 +66,7 @@ export interface CoreMetadata {
 export interface CoreAssetPaths {
   libretro?: string;
   play?: string;
+  dolphin?: string;
   pico8?: string;
   love?: string;
   ruffle?: string;
@@ -318,10 +330,17 @@ export interface GamepadDetails {
 /**
  * Typed events emitted by EmuHeadless.
  */
+/** FPS counts submitted frames, not display refreshes. NaN means unavailable. */
+export interface FrameMetrics {
+  fps: number;
+  vblanksPerSecond?: number;
+  targetVblanksPerSecond?: number;
+}
+
 export interface EmuEventMap {
   ready: { core: string; gameId: string };
   frame: { fps: number };
-  fps: { fps: number };
+  fps: FrameMetrics;
   pause: void;
   resume: void;
   stop: void;

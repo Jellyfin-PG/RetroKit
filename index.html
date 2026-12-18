@@ -256,6 +256,7 @@
           <option value="auto">Auto-detect (Smart Disambiguation)</option>
           <option value="psx">Sony PlayStation 1 (PS1 / PSX)</option>
           <option value="ps2">Sony PlayStation 2 (PS2)</option>
+          <option value="gamecube">Nintendo GameCube</option>
           <option value="psp">Sony PlayStation Portable (PSP)</option>
           <option value="3ds">Nintendo 3DS</option>
           <option value="nds">Nintendo DS (NDS)</option>
@@ -298,16 +299,6 @@
             <input type="file" id="file-input" multiple style="display:none;" />
           </label>
         </div>
-        <div class="btn-group" style="margin-top: 6px;">
-          <button id="btn-load-pico8" style="flex: 1; font-size: 11px;">Load PICO-8 (.png)</button>
-          <button id="btn-load-pico8-p8" style="flex: 1; font-size: 11px;">Load PICO-8 (.p8)</button>
-          <button id="btn-load-pico8-sram" style="flex: 1; font-size: 11px; background: #854d0e;">Load PICO-8 (SRAM Test)</button>
-          <button id="btn-load-psp" style="flex: 1; font-size: 11px;">Load PSP Test</button>
-          <button id="btn-load-3ds" style="flex: 1; font-size: 11px;">Load 3DS Test</button>
-          <button id="btn-load-nds" style="flex: 1; font-size: 11px;">Load NDS Test</button>
-          <button id="btn-load-love" style="flex: 1; font-size: 11px;">Load LÖVE Test</button>
-          <button id="btn-load-little-bookbinder" style="flex: 1; font-size: 11px; background: #065f46;">Load Little Bookbinder (.love)</button>
-        </div>
       </div>
 
       <div class="panel">
@@ -330,13 +321,15 @@
 
       <div class="panel">
         <div class="panel-title">Save States & SRAM</div>
+        <p id="save-operation-status" role="status" aria-live="polite">Load a game to use saves.</p>
+        <a id="save-download-link" hidden style="color: #7dd3fc;">Download prepared save</a>
         <div class="btn-group">
           <button id="btn-save-state">Save State (Slot 0)</button>
           <button id="btn-load-state">Load State (Slot 0)</button>
-          <button id="btn-flush-sram">Flush Battery SRAM</button>
-          <button id="btn-download-sram">Export SRAM (.srm / .pdat)</button>
+          <button id="btn-flush-sram">Save Memory Card / SRAM</button>
+          <button id="btn-download-sram">Export Card / SRAM</button>
           <label class="btn-file" style="cursor: pointer; display: inline-flex; align-items: center; justify-content: center; background: #334155; color: #fff; padding: 6px 10px; border-radius: 4px; font-size: 11px; font-weight: 500;">
-            Import SRAM
+            Import Card / SRAM
             <input type="file" id="sram-file-input" style="display: none;" />
           </label>
         </div>
@@ -416,7 +409,7 @@
       </div>
 
       <div class="panel">
-        <div class="panel-title">Live Diagnostics</div>
+        <div class="panel-title">Log</div>
         <div id="log">Awaiting ROM load...</div>
       </div>
     </aside>

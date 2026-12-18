@@ -40,6 +40,7 @@ export default defineConfig({
         '**/*.7z',
         '**/*.iso',
         '**/*.cso',
+        '**/public/standalone/**',
       ],
     },
     headers: {
@@ -65,19 +66,6 @@ export default defineConfig({
         target: 'https://cdn.emulatorjs.org',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/emulatorjs-cores/, ''),
-        headers: {
-          'Cross-Origin-Resource-Policy': 'cross-origin',
-        },
-        configure: (proxy) => {
-          proxy.on('proxyRes', (proxyRes) => {
-            proxyRes.headers['cross-origin-resource-policy'] = 'cross-origin';
-          });
-        },
-      },
-      '/play-cores': {
-        target: 'https://playjs.purei.org',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/play-cores/, ''),
         headers: {
           'Cross-Origin-Resource-Policy': 'cross-origin',
         },
