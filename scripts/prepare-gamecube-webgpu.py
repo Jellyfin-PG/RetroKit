@@ -40,5 +40,5 @@ void HandleCommand(const std::string& cmd)
 # Only write after every integration anchor has been checked.
 main_path.write_text(main, encoding="utf-8", newline="\n")
 shutil.copyfile(overlay / "gamecube-webgpu-ram.h", source / "src/RetroKitRam.h")
-shutil.copyfile(overlay / "gamecube-webgpu-bridge.mjs", source / "web/retrokit-bridge.js")
-shutil.copyfile(overlay / "gamecube-webgpu-runtime.mjs", source / "web/retrokit-gamecube.js")
+from importlib import import_module
+import_module("gamecube-web-overlay").overlay_web(source / "web")

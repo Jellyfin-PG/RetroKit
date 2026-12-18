@@ -78,7 +78,7 @@ test('headless GameCube client uses a caller canvas, streams a Blob and flushes 
     module('web/gpu.js', 'export async function initGPU(){return {dualSrc:true}}; export class GpuRenderer { constructor(_, canvas) { canvas.renderAttached=true; } frame(){} destroy(){} }'),
     module('audio/audio.js', 'export function attachAudio(){} export function detachAudio(){} export function unlockAudio(){}'),
     module('web/memory-budget.js', 'export function emulatorMemoryBudget() { return {initialMiB:320,fixed:false}; }'),
-    module('web/state-files.js', 'export function makeStateFile(){} export function isStateFile(){}'),
+    module('web/state-files.js', 'export function makeStateFile(){} export function isStateFile(){} export function stateDirectory(){}'),
     module('web/state-slots.js', 'export function removeSlotFile(){} export function withStateSlot(){}'),
   ]);
   const heap = new SharedArrayBuffer(512);

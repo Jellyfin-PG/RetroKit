@@ -4,7 +4,7 @@ import { initGPU, GpuRenderer } from './gpu.js';
 import { createGameCubeBridge, decodeRamReply } from './retrokit-bridge.js';
 import { attachAudio, detachAudio, unlockAudio } from '../audio/audio.js';
 import { emulatorMemoryBudget } from './memory-budget.js';
-import { isStateFile, makeStateFile } from './state-files.js';
+import { isStateFile, makeStateFile, stateDirectory } from './state-files.js';
 import { removeSlotFile, withStateSlot } from './state-slots.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,9 +173,45 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
     loadSlot: (slot) => saveSlot(slot, true),
   });
 
+  async function stateBytes(data) {
+    return exclusive(async () => {
+      if (!gameKey || state() !== 2) return data ? false : null;
+      const directory = await stateDirectory();
+      const file = makeStateFile();
+      try {
+        if (data) {
+          const writable = await (await directory.getFileHandle(file, { create: true })).createWritable();
+          try { await writable.write(data); await writable.close(); }
+          catch (error) { await writable.abort().catch(() => {}); throw error; }
+          await diskState('load', file);
+          return true;
+        }
+        await diskState('save', file);
+        return new Uint8Array(await (await (await directory.getFileHandle(file)).getFile()).arrayBuffer());
+      } finally {
+        await directory.removeEntry(file).catch(() => {});
+      }
+    });
+  }
+  async function cardRequest(t, props = {}) {
+    const reply = (await rpc(t, props, 10000))?.data;
+    if (!reply?.ok) throw new Error(reply?.error ?? 'Dolphin did not confirm the memory-card operation.');
+    return reply.cards;
+  }
+
   return Object.freeze({
     ...bridge,
     unlockAudio,
+    exportState: () => stateBytes(),
+    importState: (bytes) => bytes instanceof Uint8Array && bytes.byteLength
+      ? stateBytes(bytes) : Promise.resolve(false),
+    exportCards: () => exclusive(() => cardRequest('retrokit-card-export')),
+    importCards: (cards) => exclusive(() => cardRequest('retrokit-card-import', { cards })),
+    flushCards: () => exclusive(() => cardRequest('retrokit-card-flush')),
+    getFps: () => destroyed ? 0 : new Float32Array(heap)[(shared + S.FPS) >> 2] ?? 0,
+    setSpeed: (ratio) => {
+      if (!destroyed && Number.isFinite(ratio) && ratio > 0) cmd('set speed ' + ratio);
+    },
     loadGame(file, { name = file?.name, gameId } = {}) {
       if (!(file instanceof Blob) || typeof name !== 'string' ||
           !/^[^/\\\r\n\0]+\.(iso|gcm|rvz|gcz|ciso|wia|dol|elf)$/i.test(name) ||
