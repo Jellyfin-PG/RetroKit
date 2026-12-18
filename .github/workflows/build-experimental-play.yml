@@ -50,7 +50,7 @@ jobs:
       - name: Build the standalone Play! browser runtime
         working-directory: play-src
         run: |
-          emcmake cmake --preset wasm-ninja -DCMAKE_C_FLAGS=-msimd128 -DCMAKE_CXX_FLAGS=-msimd128
+          emcmake cmake --preset wasm-ninja -DCMAKE_C_FLAGS=-msimd128 -DCMAKE_CXX_FLAGS=-msimd128 -DCMAKE_EXE_LINKER_FLAGS=--emit-symbol-map
           cmake --build --preset wasm-ninja-release --target Play --parallel "$(nproc)"
 
       - name: Verify and stage Play! runtime
@@ -69,7 +69,8 @@ jobs:
           const binary = fs.readFileSync(process.argv[2]);
           new WebAssembly.Module(binary);
           for (const name of ['retrokitGetRamPointer', 'retrokitGetRamSize',
-                              'retrokitBeginState', 'retrokitPollState',
+                              'retrokitBeginState', 'retrokitPollState', 'retrokitGetMemoryCardPath', 'retrokitDiscWorkerProtocol',
+                              'retrokitEePairFused', 'retrokitEePairBuilds',
                               'retrokitSetButton', 'retrokitSetAxis', 'retrokitResetInput']) {
             if (!binary.includes(Buffer.from(name + '\0'))) {
               throw new Error('Missing Play! binding: ' + name);
@@ -77,6 +78,7 @@ jobs:
           }
           NODE
           cp "$build/Play.js" "$build/Play.wasm" dist-play/
+          cp "$build/Play.js.symbols" dist-play/
           if [ -s "$build/Play.worker.js" ]; then
             cp "$build/Play.worker.js" dist-play/
           fi
@@ -110,6 +112,11 @@ jobs:
           if [ -s release-play/Play.worker.js ]; then
             assets+=(release-play/Play.worker.js)
           fi
+          md5_assets=()
+          for f in "${assets[@]}"; do
+            [ -f "$f" ] && md5sum "$f" | awk '{print $1}' > "${f}.md5" && md5_assets+=("${f}.md5")
+          done
+          assets+=("${md5_assets[@]}")
           if gh release view cores-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else

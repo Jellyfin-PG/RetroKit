@@ -245,6 +245,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          for f in dist-cores/*; do
+            [ -f "$f" ] && [ "${f%.md5}" = "$f" ] && md5sum "$f" | awk '{print $1}' > "${f}.md5"
+          done
           if ! gh release view cores-latest >/dev/null 2>&1; then
             gh release create cores-latest \
               --title "RetroKit Libretro WASM Cores" \

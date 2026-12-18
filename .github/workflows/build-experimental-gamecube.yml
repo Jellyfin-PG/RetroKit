@@ -134,6 +134,11 @@ jobs:
           if [ -s release-gamecube/web/dolphin.worker.js ]; then
             assets+=(release-gamecube/web/dolphin.worker.js)
           fi
+          md5_assets=()
+          for f in "${assets[@]}"; do
+            [ -f "$f" ] && md5sum "$f" | awk '{print $1}' > "${f}.md5" && md5_assets+=("${f}.md5")
+          done
+          assets+=("${md5_assets[@]}")
           if gh release view cores-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else

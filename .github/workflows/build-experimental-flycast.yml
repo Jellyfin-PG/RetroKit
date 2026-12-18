@@ -152,6 +152,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          for f in release-cores/*; do
+            [ -f "$f" ] && [ "${f%.md5}" = "$f" ] && md5sum "$f" | awk '{print $1}' > "${f}.md5"
+          done
           if gh release view cores-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload cores-latest release-cores/* --repo "${{ github.repository }}" --clobber
           else

@@ -33,7 +33,6 @@ jobs:
             {"name": "melonds", "repo": "https://github.com/EmulatorJS/melonDS.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 INITIAL_HEAP=536870912"},
             {"name": "mednafen_psx_hw", "repo": "https://github.com/EmulatorJS/beetle-psx-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "HAVE_HW=1 EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
             {"name": "yabause", "repo": "https://github.com/EmulatorJS/yabause.git", "build_dir": "yabause/src/libretro", "makefile": "Makefile", "extra_args": "EMULATORJS_THREADS=1", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
-            {"name": "ppsspp", "repo": "https://github.com/EmulatorJS/ppsspp.git", "build_dir": "libretro/emscripten", "makefile": "", "extra_args": "", "ra_args": "HAVE_THREADS=1 HAVE_OPENGLES3=1 INITIAL_HEAP=536870912"},
           ]
 
           target = os.environ.get("INPUT_CORE", "").strip()
@@ -90,10 +89,6 @@ jobs:
               CORE_REF=917b47be676d1b34e2a8dd6409188a52e2fb7265
               CORE_PATCH=parallel-n64-wasm-texture-simd.patch
               ;;
-            ppsspp)
-              CORE_REF=fa917ebd212e083912d742c830eecb242b6a98ae
-              CORE_PATCH=ppsspp-wasm-texture-decode.patch
-              ;;
           esac
           if [ -n "$CORE_REF" ]; then
             git init -q core-src
@@ -110,37 +105,19 @@ jobs:
             fi
             git -C core-src apply --check "$patch_path"
             git -C core-src apply "$patch_path"
-            if [ "${{ matrix.name }}" != "ppsspp" ]; then
-              core_perf_args+=(HAVE_LTCG=1 AR=emar)
-            fi
+            core_perf_args+=(HAVE_LTCG=1 AR=emar)
           else
             git clone --depth 1 --recursive "$CORE_REPO" core-src
           fi
           mkdir -p "${{ github.workspace }}/dist-cores"
-          if [ "${{ matrix.name }}" = "ppsspp" ]; then
-            sed -i 's|device = new CHDFileBlockDevice(fileLoader);|device = nullptr;|g' core-src/Core/FileSystems/BlockDevices.cpp
-            cd core-src/libretro/emscripten
-            bash build_emscripten.sh
-            cd "${{ github.workspace }}/core-src"
-            BC_FILE=$(ls -1 libretro/emscripten/build/*.bc | head -n 1)
-            if [ -z "$BC_FILE" ]; then
-              echo "No ppsspp .bc produced!"
-              exit 1
-            fi
-            cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
-            mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
-            cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
-            (cd assets && zip -r "${{ github.workspace }}/dist-cores/ppsspp-assets.zip" .)
-          else
-            cd "core-src/${{ matrix.build_dir }}"
-            emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} "${core_perf_args[@]}" -j"$(nproc)"
-            BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
-            if [ -z "$BC_FILE" ]; then
-              echo "No *_libretro_emscripten.bc produced!"
-              exit 1
-            fi
-            cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+          cd "core-src/${{ matrix.build_dir }}"
+          emmake make -f "${{ matrix.makefile }}" platform=emscripten ${{ matrix.extra_args }} "${core_perf_args[@]}" -j"$(nproc)"
+          BC_FILE=$(ls -1 *_libretro_emscripten.bc | head -n 1)
+          if [ -z "$BC_FILE" ]; then
+            echo "No *_libretro_emscripten.bc produced!"
+            exit 1
           fi
+          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
 
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
         env:
@@ -152,13 +129,14 @@ jobs:
             echo "LIBS += ${FFMPEG_LIBS}" >> Makefile.emscripten
           fi
           POOL_SIZE=16
-          if [ "${{ matrix.name }}" = "ppsspp" ]; then
-            POOL_SIZE=32
-          fi
           echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0 -s ASYNCIFY_STACK_SIZE=131072 -s ALLOW_MEMORY_GROWTH=1 -s MAXIMUM_MEMORY=1073741824" >> Makefile.emscripten
           link_perf_args=()
           case "${{ matrix.name }}" in
-            mupen64plus_next|parallel_n64|ppsspp) link_perf_args+=(LTO=1) ;;
+            mupen64plus_next)
+              link_perf_args+=(LTO=1)
+              echo "LIBS += --profiling-funcs" >> Makefile.emscripten
+              ;;
+            parallel_n64) link_perf_args+=(LTO=1) ;;
           esac
           emmake make -f Makefile.emscripten \
             LD=em++ \
@@ -197,6 +175,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          for f in release-cores/*; do
+            [ -f "$f" ] && [ "${f%.md5}" = "$f" ] && md5sum "$f" | awk '{print $1}' > "${f}.md5"
+          done
           if gh release view cores-latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload cores-latest release-cores/* --repo "${{ github.repository }}" --clobber
           else
