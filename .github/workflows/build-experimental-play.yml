@@ -2,6 +2,11 @@ name: Build Experimental Play! PS2 Core
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Upload the Play! browser runtime to the cores-latest release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,3 +87,34 @@ jobs:
           name: play-web-retrokit
           path: dist-play/
           if-no-files-found: error
+
+  publish:
+    needs: build-play
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: play-web-retrokit
+          path: release-play
+
+      - name: Publish Play! assets to cores-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s release-play/Play.js
+          test -s release-play/Play.wasm
+          assets=(release-play/Play.js release-play/Play.wasm)
+          if [ -s release-play/Play.worker.js ]; then
+            assets+=(release-play/Play.worker.js)
+          fi
+          if gh release view cores-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "JellyEmu Libretro WASM Cores (Memory Exports Enabled)" \
+              --notes "Custom cores and standalone browser runtimes for RetroKit."
+          fi

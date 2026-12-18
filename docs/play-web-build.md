@@ -2,8 +2,11 @@
 
 Run **Build Experimental Play! PS2 Core** manually in GitHub Actions. It builds
 the pinned PS2WEB overlay and Play! source with the same downstream patches,
-Emscripten version, thread pool and SIMD flags as PS2WEB. It uploads
-`play-web-retrokit` without replacing `cores-latest` or JellyEmu's default runtime.
+Emscripten version, thread pool and SIMD flags as PS2WEB. It always uploads
+the `play-web-retrokit` Actions artifact. Check `publish_release` to also add
+the loose `Play.js`, `Play.wasm`, and optional worker to `cores-latest`.
+Build metadata stays in the Actions artifact. This does not change
+JellyEmu's configured runtime URL.
 
 Host the extracted files together and set `assetPaths.play` to their base URL.
 Use cross-origin isolation (COOP `same-origin`, COEP `require-corp`); the

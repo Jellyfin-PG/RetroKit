@@ -1,0 +1,127 @@
+name: Build Experimental GameCube WebGPU
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Upload the Dolphin core files and GameCube assets to cores-latest
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-gamecube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GAMECUBE_REF: 833644c0581bdfa31dde738074c3b977d511468f
+      DOLPHIN_REF: 44a1e006d172b426c489581ee1c362b82438438d
+      EMSDK_VERSION: 7.0.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: alishobeiri/gamecube-webgpu
+          ref: ${{ env.GAMECUBE_REF }}
+          path: gamecube-src
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+      - name: Apply the GameCube browser bridge
+        run: |
+          test "$(git -C gamecube-src rev-parse HEAD)" = "$GAMECUBE_REF"
+          test "$(git -C gamecube-src/vendor/dolphin rev-parse HEAD)" = "$DOLPHIN_REF"
+          python3 scripts/prepare-gamecube-webgpu.py gamecube-src
+          node --test test/gamecube-webgpu.test.mjs
+      - name: Test upstream save slots, memory cards, and browser helpers
+        run: |
+          npm ci --prefix gamecube-src/tools
+          npm test --prefix gamecube-src/tools
+      - name: Compile Dolphin WebGPU from source
+        working-directory: gamecube-src
+        run: |
+          # Refuse to ship the prebuilt binaries checked into the upstream repository.
+          rm -f web/dolphin.js web/dolphin.wasm
+          EMSDK_DIR="${EMSDK:?Emscripten SDK is not active}" JOBS=4 bash build.sh
+          test -s web/dolphin.js
+          test -s web/dolphin.wasm
+          node --input-type=module --check < web/dolphin.js
+          node -e 'const b=require("node:fs").readFileSync("web/dolphin.wasm"); new WebAssembly.Module(b); if(!b.includes(Buffer.from("retrokit-ram"))) throw Error("Missing RAM bridge")'
+      - name: Stage the standalone GameCube player
+        run: |
+          mkdir -p dist-gamecube/web dist-gamecube/audio
+          cp gamecube-src/LICENSE dist-gamecube/
+          cp gamecube-src/web/{dolphin.js,dolphin.wasm,host-worker.js,gpu.js,shaders.js,shared.js,memory-budget.js,memory-card.js,state-files.js,state-slots.js,retrokit-bridge.js,retrokit-gamecube.js} dist-gamecube/web/
+          if [ -s gamecube-src/web/dolphin.worker.js ]; then
+            cp gamecube-src/web/dolphin.worker.js dist-gamecube/web/
+          fi
+          cp gamecube-src/audio/{audio.js,audio-worklet.js} dist-gamecube/audio/
+          node --input-type=module --check < dist-gamecube/web/retrokit-gamecube.js
+          cp docs/gamecube-webgpu-build.md dist-gamecube/
+          printf 'gamecube-webgpu=%s\ndolphin=%s\nemsdk=%s\nretrokit=%s\n' "$GAMECUBE_REF" "$DOLPHIN_REF" "$EMSDK_VERSION" "$GITHUB_SHA" > dist-gamecube/build-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamecube-webgpu-retrokit
+          path: dist-gamecube/
+          if-no-files-found: error
+
+  publish:
+    needs: build-gamecube
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gamecube-webgpu-retrokit
+          path: release-gamecube
+
+      - name: Package the GameCube supporting assets
+        run: |
+          test -s release-gamecube/web/retrokit-gamecube.js
+          test -s release-gamecube/web/dolphin.js
+          test -s release-gamecube/web/dolphin.wasm
+          test -s release-gamecube/web/host-worker.js
+          test -s release-gamecube/build-info.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+          root = Path("release-gamecube")
+          loose = {"web/dolphin.js", "web/dolphin.wasm", "web/dolphin.worker.js"}
+          archive = "gamecube-webgpu-assets.zip"
+          with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
+              for file in sorted(root.rglob("*")):
+                  name = file.relative_to(root).as_posix()
+                  if file.is_file() and name not in loose:
+                      bundle.write(file, name)
+          with ZipFile(archive) as bundle:
+              if bundle.testzip() or loose.intersection(bundle.namelist()):
+                  raise SystemExit("Invalid GameCube asset bundle")
+          PY
+
+      - name: Publish the Dolphin runtime and GameCube assets to cores-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(release-gamecube/web/dolphin.js release-gamecube/web/dolphin.wasm gamecube-webgpu-assets.zip)
+          if [ -s release-gamecube/web/dolphin.worker.js ]; then
+            assets+=(release-gamecube/web/dolphin.worker.js)
+          fi
+          if gh release view cores-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create cores-latest "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "JellyEmu Libretro WASM Cores (Memory Exports Enabled)" \
+              --notes "Custom cores and standalone browser runtimes for RetroKit."
+          fi
