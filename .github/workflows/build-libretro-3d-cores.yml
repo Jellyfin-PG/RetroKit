@@ -155,7 +155,7 @@ jobs:
           if [ "${{ matrix.name }}" = "ppsspp" ]; then
             POOL_SIZE=32
           fi
-          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0" >> Makefile.emscripten
+          echo "LIBS += -s PTHREAD_POOL_SIZE_STRICT=0 -s ASYNCIFY_STACK_SIZE=131072" >> Makefile.emscripten
           link_perf_args=()
           case "${{ matrix.name }}" in
             mupen64plus_next|parallel_n64|ppsspp) link_perf_args+=(LTO=1) ;;
