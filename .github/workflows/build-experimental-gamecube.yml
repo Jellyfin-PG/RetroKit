@@ -19,6 +19,9 @@ jobs:
       GAMECUBE_REF: 833644c0581bdfa31dde738074c3b977d511468f
       DOLPHIN_REF: 44a1e006d172b426c489581ee1c362b82438438d
       EMSDK_VERSION: 7.0.1
+      CCACHE_DIR: ${{ github.workspace }}/.cache/gamecube-ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,9 +49,23 @@ jobs:
         run: |
           npm ci --prefix gamecube-src/tools
           npm test --prefix gamecube-src/tools
+      - name: Install compiler cache
+        run: sudo apt-get update && sudo apt-get install -y ccache
+      - name: Restore Dolphin compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube-webgpu-ram.h') }}
+          restore-keys: |
+            gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-
+            gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-
       - name: Compile Dolphin WebGPU from source
         working-directory: gamecube-src
+        env:
+          EM_COMPILER_WRAPPER: ccache
         run: |
+          ccache --zero-stats
+          trap 'ccache --show-stats' EXIT
           # Refuse to ship the prebuilt binaries checked into the upstream repository.
           rm -f web/dolphin.js web/dolphin.wasm
           EMSDK_DIR="${EMSDK:?Emscripten SDK is not active}" JOBS=4 bash build.sh

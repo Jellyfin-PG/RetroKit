@@ -42,3 +42,13 @@ card before disposing of the worker.
   X/Y, with values from -1 to 1.
 
 Keep the upstream license and corresponding source available if redistributing.
+
+## Build cache
+
+GitHub Actions caches only Dolphin's compiled C/C++ objects through
+Emscripten's compiler wrapper. Each run still checks out the pinned source,
+applies every patch, configures CMake, links fresh JS/Wasm, and rebuilds the
+runtime assets. Changed compiler inputs (including patched headers) are
+recompiled. The cache uses the runner, architecture, SDK and source revisions
+to select a starting cache, and ccache checks the compiler by content.
+See the `ccache --show-stats` output in the compile step to compare runs.
