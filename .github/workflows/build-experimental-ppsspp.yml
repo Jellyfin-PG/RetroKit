@@ -12,15 +12,21 @@ jobs:
   build-ppsspp:
     name: Build ppsspp
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout RetroKit (for patches)
         uses: actions/checkout@v4
 
+      - name: Install PPSSPP build dependencies
+        run: sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config
+
       - name: Setup Emscripten SDK
         uses: mymindstorm/setup-emsdk@v14
         with:
-          version: 'latest'
+          # Match the SDK used by the original 3D matrix build.
+          version: '3.1.74'
 
       - name: Clone RetroArch and apply memory exports patch
         run: |
@@ -34,7 +40,10 @@ jobs:
         run: |
           CORE_REPO="https://github.com/EmulatorJS/ppsspp.git"
           CORE_REF="fa917ebd212e083912d742c830eecb242b6a98ae"
-          CORE_PATCH="psp/ppsspp-wasm-texture-decode.patch"
+          CORE_PATCHES=(
+            ppsspp-jsonreader-stdlib.patch
+            ppsspp-wasm-texture-decode.patch
+          )
 
           git init -q core-src
           git -C core-src remote add origin "$CORE_REPO"
@@ -42,22 +51,20 @@ jobs:
           git -C core-src checkout -q --detach FETCH_HEAD
           test "$(git -C core-src rev-parse HEAD)" = "$CORE_REF"
 
-          patch_path="${{ github.workspace }}/patches/$CORE_PATCH"
-          if [ ! -f "$patch_path" ]; then
-            echo "Missing required PPSSPP patch: patches/$CORE_PATCH" >&2
-            exit 1
-          fi
-          git -C core-src apply --check "$patch_path"
-          git -C core-src apply "$patch_path"
+          for patch in "${CORE_PATCHES[@]}"; do
+            patch_path="$GITHUB_WORKSPACE/patches/psp/$patch"
+            git -C core-src apply --check "$patch_path"
+            git -C core-src apply "$patch_path"
+          done
 
           mkdir -p "${{ github.workspace }}/dist-cores"
           sed -i 's|device = new CHDFileBlockDevice(fileLoader);|device = nullptr;|g' core-src/Core/FileSystems/BlockDevices.cpp
           cd core-src/libretro/emscripten
           bash build_emscripten.sh
           cd "${{ github.workspace }}/core-src"
-          BC_FILE=$(ls -1 libretro/emscripten/build/*.bc | head -n 1)
-          if [ -z "$BC_FILE" ]; then
-            echo "No ppsspp .bc produced!"
+          BC_FILE=libretro/emscripten/build/ppsspp_libretro_emscripten.bc
+          if [ ! -s "$BC_FILE" ]; then
+            echo "Missing PPSSPP build output: $BC_FILE" >&2
             exit 1
           fi
           cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
@@ -93,9 +100,22 @@ jobs:
         with:
           name: libretro-experimental-ppsspp
           path: dist-cores/*
+          if-no-files-found: error
+
+  publish:
+    needs: build-ppsspp
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download PPSSPP core artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: libretro-experimental-ppsspp
+          path: dist-cores
 
       - name: Publish ppsspp to cores-latest release
-        if: ${{ inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

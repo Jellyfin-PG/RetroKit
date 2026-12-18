@@ -1,0 +1,10 @@
+diff --git a/Common/Data/Format/JSONReader.h b/Common/Data/Format/JSONReader.h
+--- a/Common/Data/Format/JSONReader.h
++++ b/Common/Data/Format/JSONReader.h
+@@ -3,5 +3,6 @@
+ #include <cstring>
++#include <stdlib.h>
+ #include <string>
+ #include <vector>
+ 
+ #include "ext/gason/gason.h"
