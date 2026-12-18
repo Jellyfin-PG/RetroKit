@@ -1,0 +1,84 @@
+name: Build Experimental Play! PS2 Core
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PS2WEB_REF: 43931c9bb532701f6acb54448552f3ad2e9404a5
+      EMSDK_VERSION: 4.0.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: alvaro-zamorano/ps2web
+          ref: ${{ env.PS2WEB_REF }}
+          path: ps2web
+          persist-credentials: false
+
+      - name: Fetch pinned Play! and apply the PS2WEB performance patches
+        run: bash scripts/prepare-play-web.sh ps2web play-src
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.17
+
+      - name: Verify the downstream JIT emitter
+        run: bash ps2web/tools/wasm-emitter-check/run.sh "$PWD/play-src/deps/CodeGen"
+
+      - uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build the standalone Play! browser runtime
+        working-directory: play-src
+        run: |
+          emcmake cmake --preset wasm-ninja -DCMAKE_C_FLAGS=-msimd128 -DCMAKE_CXX_FLAGS=-msimd128
+          cmake --build --preset wasm-ninja-release --target Play --parallel "$(nproc)"
+
+      - name: Verify and stage Play! runtime
+        run: |
+          output=play-src/build_cmake/build/wasm-ninja/Source/ui_js
+          build="$output/Release"
+          if [ ! -s "$build/Play.wasm" ]; then
+            build="$output"
+          fi
+          mkdir -p dist-play
+          test -s "$build/Play.js"
+          test -s "$build/Play.wasm"
+          node --input-type=module --check < "$build/Play.js"
+          node - "$build/Play.wasm" <<'NODE'
+          const fs = require('node:fs');
+          const binary = fs.readFileSync(process.argv[2]);
+          new WebAssembly.Module(binary);
+          for (const name of ['retrokitGetRamPointer', 'retrokitGetRamSize',
+                              'retrokitBeginState', 'retrokitPollState',
+                              'retrokitSetButton', 'retrokitSetAxis', 'retrokitResetInput']) {
+            if (!binary.includes(Buffer.from(name + '\0'))) {
+              throw new Error('Missing Play! binding: ' + name);
+            }
+          }
+          NODE
+          cp "$build/Play.js" "$build/Play.wasm" dist-play/
+          if [ -s "$build/Play.worker.js" ]; then
+            cp "$build/Play.worker.js" dist-play/
+          fi
+          printf 'ps2web=%s\nplay=%s\nemsdk=%s\n' "$PS2WEB_REF" "$(git -C play-src rev-parse HEAD)" "$EMSDK_VERSION" > dist-play/build-info.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: play-web-retrokit
+          path: dist-play/
+          if-no-files-found: error
