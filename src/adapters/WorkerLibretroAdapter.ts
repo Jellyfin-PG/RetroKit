@@ -121,6 +121,7 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
           canvas: offscreen,
           assetBaseUrl: resolvedBaseUrl,
           sampleRate: context.audioContext.sampleRate || 48000,
+          audioSab: this._audioBridge.getSharedBuffer(),
           fetchHeaders: context.fetchHeaders,
           debug: context.debug,
           retroAchievements: context.retroAchievements,

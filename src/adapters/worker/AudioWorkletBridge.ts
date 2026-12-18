@@ -1,18 +1,30 @@
 const registeredContexts = new WeakMap<AudioContext, Promise<void>>();
+const AUDIO_RING_CAPACITY = 16384;
+const AUDIO_SAB_BYTES = 8 + AUDIO_RING_CAPACITY * 2 * 4;
 
 const WORKLET_PROCESSOR_SOURCE = `
 class RetroKitAudioProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.capacity = 16384;
+    this.capacity = ${AUDIO_RING_CAPACITY};
     this.leftRing = new Float32Array(this.capacity);
     this.rightRing = new Float32Array(this.capacity);
     this.readIdx = 0;
     this.writeIdx = 0;
     this.available = 0;
+    this.sabCtrl = null;
+    this.sabLeft = null;
+    this.sabRight = null;
     this.port.onmessage = (event) => {
       const msg = event.data;
-      if (!msg || !msg.left) return;
+      if (!msg) return;
+      if (msg.type === 'initSab' && msg.sab) {
+        this.sabCtrl = new Int32Array(msg.sab, 0, 2);
+        this.sabLeft = new Float32Array(msg.sab, 8, this.capacity);
+        this.sabRight = new Float32Array(msg.sab, 8 + this.capacity * 4, this.capacity);
+        return;
+      }
+      if (!msg.left) return;
       const left = msg.left;
       const right = msg.right || left;
       const count = left.length;
@@ -45,6 +57,28 @@ class RetroKitAudioProcessor extends AudioWorkletProcessor {
     const outL = output[0];
     const outR = output[1] || output[0];
     const len = outL.length;
+
+    if (this.sabCtrl && this.sabLeft && this.sabRight) {
+      const write = Atomics.load(this.sabCtrl, 0);
+      const read = Atomics.load(this.sabCtrl, 1);
+      const avail = Math.max(0, (write - read) | 0);
+      const toRead = Math.min(len, avail);
+      const mask = this.capacity - 1;
+      for (let i = 0; i < toRead; i++) {
+        const idx = (read + i) & mask;
+        outL[i] = this.sabLeft[idx];
+        outR[i] = this.sabRight[idx];
+      }
+      if (toRead > 0) {
+        Atomics.store(this.sabCtrl, 1, (read + toRead) | 0);
+      }
+      if (toRead < len) {
+        outL.fill(0, toRead);
+        if (outR !== outL) outR.fill(0, toRead);
+      }
+      return true;
+    }
+
     const toRead = Math.min(len, this.available);
     for (let i = 0; i < toRead; i++) {
       outL[i] = this.leftRing[this.readIdx];
@@ -88,6 +122,7 @@ async function ensureWorkletRegistered(ctx: AudioContext): Promise<void> {
 export class AudioWorkletBridge {
   private _workletNode: AudioWorkletNode | null = null;
   private _scriptNode: ScriptProcessorNode | null = null;
+  private _audioSab: SharedArrayBuffer | null = null;
   private _fallbackLeft = new Float32Array(16384);
   private _fallbackRight = new Float32Array(16384);
   private _fallbackRead = 0;
@@ -148,6 +183,17 @@ export class AudioWorkletBridge {
           },
         );
         this._workletNode.connect(this._ctx.destination);
+        if (typeof SharedArrayBuffer !== 'undefined') {
+          try {
+            this._audioSab = new SharedArrayBuffer(AUDIO_SAB_BYTES);
+            this._workletNode.port.postMessage({
+              type: 'initSab',
+              sab: this._audioSab,
+            });
+          } catch {
+            this._audioSab = null;
+          }
+        }
         return;
       } catch (err) {
         console.warn(
@@ -184,6 +230,10 @@ export class AudioWorkletBridge {
     }
   }
 
+  public getSharedBuffer(): SharedArrayBuffer | null {
+    return this._audioSab;
+  }
+
   public pushFrames(left: Float32Array, right: Float32Array): void {
     if (this._destroyed) return;
     if (this._workletNode) {
@@ -215,6 +265,7 @@ export class AudioWorkletBridge {
 
   public destroy(): void {
     this._destroyed = true;
+    this._audioSab = null;
     this._cleanupUnlock?.();
     this._cleanupUnlock = null;
     if (this._workletNode) {

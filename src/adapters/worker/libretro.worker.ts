@@ -99,6 +99,7 @@ async function handleInit(payload: {
   canvas: OffscreenCanvas;
   assetBaseUrl: string;
   sampleRate: number;
+  audioSab?: SharedArrayBuffer | null;
   fetchHeaders?: Record<string, string>;
   debug?: boolean;
   retroAchievements?: any;
@@ -106,10 +107,35 @@ async function handleInit(payload: {
   dpr: number;
 }): Promise<void> {
   offscreenCanvas = payload.canvas;
+  const sab = payload.audioSab;
+  const SAB_CAPACITY = 16384;
+  const sabCtrl = sab ? new Int32Array(sab, 0, 2) : null;
+  const sabLeft = sab ? new Float32Array(sab, 8, SAB_CAPACITY) : null;
+  const sabRight = sab
+    ? new Float32Array(sab, 8 + SAB_CAPACITY * 4, SAB_CAPACITY)
+    : null;
+
   shim = installWorkerShims(
     offscreenCanvas,
     payload.sampleRate,
     (left, right) => {
+      if (sabCtrl && sabLeft && sabRight) {
+        const write = Atomics.load(sabCtrl, 0);
+        const read = Atomics.load(sabCtrl, 1);
+        const used = Math.max(0, (write - read) | 0);
+        const free = Math.max(0, SAB_CAPACITY - used);
+        const toWrite = Math.min(left.length, free);
+        const mask = SAB_CAPACITY - 1;
+        for (let i = 0; i < toWrite; i++) {
+          const idx = (write + i) & mask;
+          sabLeft[idx] = left[i];
+          sabRight[idx] = right[i];
+        }
+        if (toWrite > 0) {
+          Atomics.store(sabCtrl, 0, (write + toWrite) | 0);
+        }
+        return;
+      }
       postToMain({ type: 'audio', left, right }, [left.buffer, right.buffer]);
     },
   );
