@@ -57,7 +57,7 @@ jobs:
             {"name": "gw", "repo": "https://github.com/libretro/gw-libretro.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
             {"name": "uzem", "repo": "https://github.com/libretro/libretro-uzem.git", "build_dir": ".", "makefile": "Makefile.libretro", "extra_args": "", "ra_args": ""},
             {"name": "virtualjaguar", "repo": "https://github.com/libretro/virtualjaguar-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": "INITIAL_HEAP=536870912"},
-            {"name": "puae", "repo": "https://github.com/libretro/libretro-uae.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "STATIC_LINKING_LINK=1", "ra_args": "INITIAL_HEAP=536870912"},
+            {"name": "puae", "repo": "https://github.com/libretro/libretro-uae.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "STATIC_LINKING_LINK=1", "ra_args": "INITIAL_HEAP=536870912", "extra_libs": "-sSTACK_SIZE=4194304 -sALLOW_MEMORY_GROWTH=1 -sEMULATE_FUNCTION_POINTER_CASTS=1"},
             {"name": "vice_x64sc", "repo": "https://github.com/libretro/vice-libretro.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "EMUTYPE=x64sc", "ra_args": "INITIAL_HEAP=536870912"},
             {"name": "freeintv", "repo": "https://github.com/libretro/FreeIntv.git", "build_dir": ".", "makefile": "Makefile", "extra_args": "", "ra_args": ""},
           ]
@@ -110,6 +110,9 @@ jobs:
       - name: Link ${{ matrix.name }}_libretro.js and .wasm
         run: |
           cd retroarch
+          if [ -n "${{ matrix.extra_libs }}" ]; then
+            echo "LIBS += ${{ matrix.extra_libs }}" >> Makefile.emscripten
+          fi
           emmake make -f Makefile.emscripten \
             LD=em++ \
             LIBRETRO="${{ matrix.name }}" \
