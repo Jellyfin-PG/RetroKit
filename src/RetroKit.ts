@@ -70,6 +70,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
   public readonly achievements: IAchievementManager;
 
   private _adapter: ICoreAdapter | null = null;
+  private _achievementLoad = 0;
   private _config: RetroKitConfig;
   private _audioCtx: AudioContext;
   private _activeRom: ArrayBuffer | Blob | string | Uint8Array | null = null;
@@ -201,9 +202,20 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
       }
     }
 
+    if (
+      coreMeta.id === 'ppsspp' &&
+      !options?.fileName &&
+      typeof File !== 'undefined' &&
+      rom instanceof File
+    ) {
+      options = { ...options, fileName: rom.name };
+      this._lastLoadOptions = options;
+    }
+
     // Check if the ROM is a large file (e.g. multi-gigabyte PS2 / PS1 disc images).
     // We avoid loading multi-gigabyte blobs entirely into memory as a Uint8Array,
     // which would trigger RangeError: Invalid typed array length in V8.
+    const achievementLoad = ++this._achievementLoad;
     const isBlob = rom instanceof Blob;
     const isLargeMedia = isBlob && rom.size > 150 * 1024 * 1024;
 
@@ -257,7 +269,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
       }
 
       // Compute game hash and fetch RetroAchievements definitions only when logged in
-      if (this.achievements.isLoggedIn) {
+      if (coreMeta.id !== 'ppsspp' && this.achievements.isLoggedIn) {
         const hashTarget =
           romBytes.length > 150 * 1024 * 1024
             ? romBytes.subarray(0, 65536)
@@ -269,7 +281,11 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
             console.warn('[RetroKit] RetroAchievements lookup failed:', err);
           });
       }
-    } else if (!directDisc && this.achievements.isLoggedIn) {
+    } else if (
+      coreMeta.id !== 'ppsspp' &&
+      !directDisc &&
+      this.achievements.isLoggedIn
+    ) {
       // For large disc images, hash the initial sector slice for identifier lookup
       try {
         const headerSlice = await (rom as Blob).slice(0, 65536).arrayBuffer();
@@ -280,6 +296,17 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
           .loadAchievements(partialHash, options?.fileName)
           .catch(() => {});
       } catch (_) {}
+    }
+
+    if (coreMeta.id === 'ppsspp') {
+      const source = romBytes ?? (isBlob ? rom : null);
+      const manager = this.achievements as AchievementManager;
+      void manager.identifyPspGame(
+        source,
+        options?.fileName,
+        () => achievementLoad === this._achievementLoad,
+        this._config.retroAchievements?.apiEndpoint,
+      );
     }
 
     // Teardown previous adapter if switching games

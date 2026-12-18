@@ -360,7 +360,7 @@ export class VideoManager implements IVideoManager {
     return {
       internalWidth: canvas?.width || 0,
       internalHeight: canvas?.height || 0,
-      fps: adapter?.rawGetFps() || 60,
+      fps: adapter?.rawGetFrameMetrics?.()?.fps ?? (adapter?.rawGetFps() || 60),
     };
   }
 

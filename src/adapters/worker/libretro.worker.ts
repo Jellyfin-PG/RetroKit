@@ -12,6 +12,7 @@ let offscreenCanvas: OffscreenCanvas | null = null;
 let memorySab: SharedArrayBuffer | null = null;
 let memoryView: Uint8Array | null = null;
 let memorySyncTimer: ReturnType<typeof setInterval> | null = null;
+let frameMetricsTimer: ReturnType<typeof setInterval> | null = null;
 let lastOptionsJson = '';
 let lastDiscCount = -1;
 let lastSramPath = '';
@@ -200,7 +201,16 @@ self.onmessage = async (event: MessageEvent) => {
           syncMetadata();
           if (memorySyncTimer) clearInterval(memorySyncTimer);
           memorySyncTimer = setInterval(syncGuestMemory, 50);
+          if (frameMetricsTimer) clearInterval(frameMetricsTimer);
+          frameMetricsTimer = setInterval(() => {
+            const metrics = adapter?.rawGetFrameMetrics();
+            if (metrics) postToMain({ type: 'frameMetrics', metrics });
+          }, 500);
         } else if (method === 'destroy' || method === 'stop') {
+          if (frameMetricsTimer) {
+            clearInterval(frameMetricsTimer);
+            frameMetricsTimer = null;
+          }
           if (memorySyncTimer) {
             clearInterval(memorySyncTimer);
             memorySyncTimer = null;

@@ -13,6 +13,46 @@ export const LIBRETRO_CORE_OPTIONS: Record<
   string,
   StaticCoreOptionDefinition[]
 > = {
+  // Browser-safe subset of the PPSSPP libretro definitions. These use the
+  // startup config path; the Web build has no verified live option setter.
+  ppsspp: [
+    {
+      id: 'ppsspp_internal_resolution',
+      label: 'Rendering resolution',
+      category: 'Video',
+      choices: Array.from({ length: 10 }, (_, index) => {
+        const scale = index + 1;
+        const value = `${480 * scale}x${272 * scale}`;
+        return { value, label: `${scale}× (${value})` };
+      }),
+      defaultValue: '480x272',
+      requiresReload: true,
+    },
+    {
+      id: 'ppsspp_texture_filtering',
+      label: 'Texture filtering',
+      category: 'Video',
+      choices: ['Auto', 'Nearest', 'Linear', 'Auto max quality'].map(
+        (value) => ({ value, label: value }),
+      ),
+      defaultValue: 'Auto',
+      requiresReload: true,
+    },
+    {
+      id: 'ppsspp_frameskip',
+      label: 'Frameskip',
+      category: 'Video',
+      choices: [
+        { value: 'disabled', label: 'Off' },
+        ...Array.from({ length: 8 }, (_, index) => {
+          const value = String(index + 1);
+          return { value, label: value };
+        }),
+      ],
+      defaultValue: 'disabled',
+      requiresReload: true,
+    },
+  ],
   gambatte: [
     {
       id: 'gambatte_gb_colorization',

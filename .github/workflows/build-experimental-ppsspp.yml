@@ -1,10 +1,10 @@
-name: Build Experimental PPSSPP WASM Core
+name: Build PPSSPP WASM Core
 
 on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Upload compiled ppsspp_libretro.js/.wasm and assets to cores-latest release'
+        description: 'Publish the verified build and runtime assets to cores-latest'
         type: boolean
         default: false
 
@@ -14,42 +14,65 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      EMSDK_VERSION: '5.0.7'
+      PPSSPP_REF: 0dbfaca62a8a924abc2c5dd5dd0733b668e5e68a
+      RETROARCH_REF: f6f15811a9ecc2eb29e32871941aaedca7487846
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ppsspp-ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
 
     steps:
       - name: Checkout RetroKit (for patches)
         uses: actions/checkout@v4
 
       - name: Install PPSSPP build dependencies
-        run: sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config
+        run: sudo apt-get update && sudo apt-get install -y zip yasm nasm pkg-config ccache
 
       - name: Setup Emscripten SDK
         uses: mymindstorm/setup-emsdk@v14
         with:
-          # Match the SDK used by the original 3D matrix build.
-          version: '3.1.74'
+          # Match the locally verified PPSSPP build.
+          version: ${{ env.EMSDK_VERSION }}
 
-      - name: Clone RetroArch and apply memory exports patch
+      - name: Restore PPSSPP and FFmpeg compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ppsspp-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.PPSSPP_REF }}-${{ hashFiles('.github/workflows/build-experimental-ppsspp.yml', 'patches/psp/*.patch', 'patches/shared/retroarch-emscripten.patch') }}
+          restore-keys: |
+            ppsspp-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-
+
+      - name: Fetch pinned RetroArch and apply the shared browser patch
         run: |
-          git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
+          git init -q retroarch
+          git -C retroarch fetch --depth 1 https://github.com/libretro/RetroArch.git "$RETROARCH_REF"
+          git -C retroarch checkout -q --detach FETCH_HEAD
+          test "$(git -C retroarch rev-parse HEAD)" = "$RETROARCH_REF"
           cd retroarch
           git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile core (ppsspp)
         env:
           EMCC_CFLAGS: "-O3 -msimd128"
+          # Emscripten wraps Clang, so this also covers FFmpeg's emcc/em++ calls.
+          EM_COMPILER_WRAPPER: ccache
         run: |
-          CORE_REPO="https://github.com/EmulatorJS/ppsspp.git"
-          CORE_REF="fa917ebd212e083912d742c830eecb242b6a98ae"
+          ccache --zero-stats
+          trap 'ccache --show-stats' EXIT
           CORE_PATCHES=(
+            ppsspp-root-hunter-libretro.patch
             ppsspp-jsonreader-stdlib.patch
+            ppsspp-frame-counter.patch
             ppsspp-wasm-texture-decode.patch
+            ppsspp-wasm-webgl-uniform-cache.patch
           )
 
           git init -q core-src
-          git -C core-src remote add origin "$CORE_REPO"
-          git -C core-src fetch --depth 1 origin "$CORE_REF"
+          git -C core-src remote add origin https://github.com/root-hunter/ppsspp-wasm.git
+          git -C core-src fetch --depth 1 origin "$PPSSPP_REF"
           git -C core-src checkout -q --detach FETCH_HEAD
-          test "$(git -C core-src rev-parse HEAD)" = "$CORE_REF"
+          test "$(git -C core-src rev-parse HEAD)" = "$PPSSPP_REF"
 
           for patch in "${CORE_PATCHES[@]}"; do
             patch_path="$GITHUB_WORKSPACE/patches/psp/$patch"
@@ -67,7 +90,7 @@ jobs:
             echo "Missing PPSSPP build output: $BC_FILE" >&2
             exit 1
           fi
-          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.a"
+          cp -f "$BC_FILE" "${{ github.workspace }}/retroarch/libretro_emscripten.bc"
           mkdir -p "${{ github.workspace }}/retroarch/ffmpeg-libs"
           cp -f ffmpeg/linux/wasm32/lib/*.a "${{ github.workspace }}/retroarch/ffmpeg-libs/"
           (cd assets && zip -r "${{ github.workspace }}/dist-cores/ppsspp-assets.zip" .)
@@ -95,16 +118,29 @@ jobs:
             cp -f "ppsspp_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
           fi
 
+      - name: Verify the JS/Wasm pair
+        run: |
+          node --check dist-cores/ppsspp_libretro.js
+          node <<'NODE'
+          const fs = require('node:fs');
+          const js = fs.readFileSync('dist-cores/ppsspp_libretro.js', 'utf8');
+          const wasm = fs.readFileSync('dist-cores/ppsspp_libretro.wasm');
+          if (!WebAssembly.validate(wasm) || !js.includes('_retrokit_get_video_frame_count')) {
+            throw new Error('PPSSPP build is missing a valid Wasm module or the native FPS export');
+          }
+          NODE
+          unzip -tq dist-cores/ppsspp-assets.zip
+
       - name: Upload PPSSPP core artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: libretro-experimental-ppsspp
+          name: libretro-ppsspp
           path: dist-cores/*
           if-no-files-found: error
 
   publish:
     needs: build-ppsspp
-    if: ${{ inputs.publish_release == true }}
+    if: ${{ inputs.publish_release }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -112,7 +148,7 @@ jobs:
       - name: Download PPSSPP core artifacts
         uses: actions/download-artifact@v4
         with:
-          name: libretro-experimental-ppsspp
+          name: libretro-ppsspp
           path: dist-cores
 
       - name: Publish ppsspp to cores-latest release

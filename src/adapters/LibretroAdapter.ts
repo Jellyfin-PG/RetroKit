@@ -2,6 +2,7 @@ import { CoreRegistry } from '../core/CoreRegistry';
 import type {
   CoreCapabilities,
   CoreOptionDefinition,
+  FrameMetrics,
   GameLoadOptions,
 } from '../core/types';
 import { LIBRETRO_CORE_OPTIONS } from '../data/libretroCoreOptions';
@@ -29,7 +30,8 @@ export class LibretroAdapter extends BaseCoreBridge {
   private _romData: Uint8Array | null = null;
   private _romPath = '/home/web_user/retroarch/userdata/content/rom.bin';
   private _sramPath = '/home/web_user/retroarch/userdata/saves/rom.srm';
-  private _fps = 60;
+  private _frameSample: { count: number; time: number } | null = null;
+  private _measuredFps = Number.NaN;
   private _coreOptionsMap: Record<string, string> = {};
   private _additionalFiles: Array<{ name: string; data: Uint8Array }> = [];
   private _started = false;
@@ -88,6 +90,7 @@ export class LibretroAdapter extends BaseCoreBridge {
         .replace(/\.png$/i, '.p8');
     }
 
+    this._resetFrameSample();
     this._romPath = `/home/web_user/retroarch/userdata/content/${safeName}`;
     const baseName = safeName.replace(/\.[^.]+$/, '');
     this._sramPath = `/home/web_user/retroarch/userdata/saves/${baseName}.srm`;
@@ -165,6 +168,7 @@ export class LibretroAdapter extends BaseCoreBridge {
 
   public override pause(): void {
     if (this.isPausedInternal) return;
+    this._resetFrameSample();
     super.pause();
     if (this._module) {
       if (!this._sendCommand('OPTION set pause on')) {
@@ -184,6 +188,7 @@ export class LibretroAdapter extends BaseCoreBridge {
       return;
     }
     if (!this.isPausedInternal) return;
+    this._resetFrameSample();
     super.resume();
     if (this._module) {
       if (!this._sendCommand('OPTION set pause off')) {
@@ -197,6 +202,7 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   public override async stop(): Promise<void> {
+    this._resetFrameSample();
     await super.stop();
     if (this._module && typeof this._module.pauseMainLoop === 'function') {
       try {
@@ -207,6 +213,7 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   public override async restart(): Promise<void> {
+    this._resetFrameSample();
     if (!this._module) return;
     if (this.isPausedInternal) {
       this.resume();
@@ -720,6 +727,12 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   // --- Memory Inspection (RetroAchievements / RAM) ---
+  private _getMemoryInspectionRegion(): number {
+    // PPSSPP exposes guest RAM via RETRO_MEMORY_SYSTEM_RAM (2).
+    // Keep the legacy region for other cores; SRAM still uses region 0.
+    return this.id === 'ppsspp' ? 2 : 0;
+  }
+
   public override rawReadMemory(
     address: number,
     length: number,
@@ -727,10 +740,14 @@ export class LibretroAdapter extends BaseCoreBridge {
     if (!this._module) return null;
     try {
       if (typeof this._module._retro_get_memory_data === 'function') {
-        const ptr = this._module._retro_get_memory_data(0); // RETRO_MEMORY_SYSTEM_RAM = 0
+        const ptr = this._module._retro_get_memory_data(
+          this._getMemoryInspectionRegion(),
+        );
         const totalSize =
           typeof this._module._retro_get_memory_size === 'function'
-            ? this._module._retro_get_memory_size(0)
+            ? this._module._retro_get_memory_size(
+                this._getMemoryInspectionRegion(),
+              )
             : 0;
         if (
           ptr &&
@@ -753,7 +770,9 @@ export class LibretroAdapter extends BaseCoreBridge {
     if (!this._module) return 0;
     try {
       if (typeof this._module._retro_get_memory_size === 'function') {
-        return this._module._retro_get_memory_size(0);
+        return this._module._retro_get_memory_size(
+          this._getMemoryInspectionRegion(),
+        );
       }
     } catch (_) {}
     return 0;
@@ -812,7 +831,17 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   public override rawSetOption(key: string, value: string): void {
+    const definition = LIBRETRO_CORE_OPTIONS[this.id]?.find(
+      (option) => option.id === key,
+    );
+    if (
+      definition?.requiresReload &&
+      !definition.choices.some((choice) => choice.value === value)
+    ) {
+      return;
+    }
     this._coreOptionsMap[key] = value;
+    if (definition?.requiresReload) return;
     if (
       this._module?.gameManager &&
       typeof this._module.gameManager.setVariable === 'function'
@@ -1178,8 +1207,45 @@ export class LibretroAdapter extends BaseCoreBridge {
     }
   }
 
+  private _resetFrameSample(): void {
+    this._frameSample = null;
+    this._measuredFps = Number.NaN;
+  }
+
+  public rawGetFrameMetrics(now = performance.now()): FrameMetrics | undefined {
+    const module = this._module;
+    const getter = module?._retrokit_get_video_frame_count;
+    if (typeof getter !== 'function' && this.id !== 'ppsspp') return undefined;
+
+    if (
+      typeof getter !== 'function' ||
+      this.isPausedInternal ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      this._resetFrameSample();
+      return { fps: Number.NaN, source: 'libretro-core' };
+    }
+
+    const count = getter.call(module) >>> 0;
+    const previous = this._frameSample;
+    if (!previous || now < previous.time) {
+      this._resetFrameSample();
+      this._frameSample = { count, time: now };
+    } else {
+      const elapsedMs = now - previous.time;
+      if (elapsedMs >= 400) {
+        // Wasm i32 crosses the sign boundary and eventually wraps.
+        const frames = (count - previous.count) >>> 0;
+        const fps = (frames * 1000) / elapsedMs;
+        this._measuredFps = fps <= 10000 ? fps : Number.NaN;
+        this._frameSample = { count, time: now };
+      }
+    }
+    return { fps: this._measuredFps, source: 'libretro-core' };
+  }
+
   public override rawGetFps(): number {
-    return this._fps;
+    return this.rawGetFrameMetrics()?.fps ?? 60;
   }
 
   public override rawSetSpeed(ratio: number): void {
@@ -1330,8 +1396,19 @@ export class LibretroAdapter extends BaseCoreBridge {
               }
             }
 
+            // Use a known startup options path when the catalog promises
+            // reload-only changes, rather than relying on a frontend default.
+            const coreOptionsPath =
+              '/home/web_user/retroarch/userdata/retroarch-core-options.cfg';
+            const hasReloadOptions = LIBRETRO_CORE_OPTIONS[this.id]?.some(
+              (option) => option.requiresReload,
+            );
+
             // Optimized default retroarch.cfg
             const minimalCfg = [
+              ...(hasReloadOptions
+                ? [`core_options_path = "${coreOptionsPath}"`]
+                : []),
               'video_driver = "gl"',
               'audio_driver = "rwebaudio"',
               'input_driver = "rwebinput"',
@@ -1424,7 +1501,7 @@ export class LibretroAdapter extends BaseCoreBridge {
             if (optionEntries.length > 0) {
               const coreOptText = `${optionEntries.map(([k, v]) => `${k} = "${v}"`).join('\n')}\n`;
               for (const p of [
-                '/home/web_user/retroarch/userdata/retroarch-core-options.cfg',
+                coreOptionsPath,
                 '/home/web_user/retroarch/userdata/config/retroarch-core-options.cfg',
               ]) {
                 try {

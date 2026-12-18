@@ -93,6 +93,6 @@ export interface ICoreAdapter {
   rawSetVolume(volume: number): void;
   rawSetSpeed(ratio: number): void;
   rawGetFps(): number;
-  rawGetFrameMetrics?(): FrameMetrics;
+  rawGetFrameMetrics?(): FrameMetrics | undefined;
   getCanvas(): HTMLCanvasElement;
 }

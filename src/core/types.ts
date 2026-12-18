@@ -260,7 +260,10 @@ export interface CoreOptionDefinition {
   type: 'enum' | 'boolean' | 'string' | 'number';
   choices: CoreOptionChoice[];
   defaultValue: string;
+  /** Selected value; for options with requiresReload it applies on the next load. */
   currentValue: string;
+  /** Changing this option requires reloading the game, not a soft reset. */
+  requiresReload?: boolean;
 }
 
 /**
@@ -333,6 +336,8 @@ export interface GamepadDetails {
 /** FPS counts submitted frames, not display refreshes. NaN means unavailable. */
 export interface FrameMetrics {
   fps: number;
+  /** Native core frames, not monitor refreshes or guest clock rate. */
+  source?: 'libretro-core';
   vblanksPerSecond?: number;
   targetVblanksPerSecond?: number;
 }
@@ -366,6 +371,8 @@ export interface EmuEventMap {
     gameId: number | null;
     gameTitle: string | null;
     achievements: AchievementDefinition[];
+    message?: string;
+    psp?: boolean;
   };
   romPatched: {
     format: 'IPS' | 'BPS' | 'UPS';

@@ -25,26 +25,39 @@ export class CoreOptionsManager implements ICoreOptionsManager {
       const override = this._optionOverrides.get(opt.id);
       return {
         ...opt,
-        currentValue: override !== undefined ? override : opt.currentValue,
+        currentValue:
+          override !== undefined &&
+          (!opt.requiresReload ||
+            opt.choices.some((choice) => choice.value === override))
+            ? override
+            : opt.currentValue,
       };
     });
   }
 
   public getOption(id: string): string | undefined {
-    if (this._optionOverrides.has(id)) {
-      return this._optionOverrides.get(id);
-    }
-    const opts = this.getOptions();
-    const found = opts.find((o) => o.id === id);
-    return found ? found.currentValue : undefined;
+    const adapter = this._getAdapter();
+    if (adapter && !adapter.capabilities.coreOptions) return undefined;
+    return (
+      this.getOptions().find((option) => option.id === id)?.currentValue ??
+      this._optionOverrides.get(id)
+    );
   }
 
   public setOption(id: string, value: string): void {
-    this._optionOverrides.set(id, value);
     const adapter = this._getAdapter();
-    if (adapter && adapter.capabilities.coreOptions) {
-      adapter.rawSetOption(id, value);
+    if (adapter && !adapter.capabilities.coreOptions) return;
+    const definition = adapter
+      ?.rawGetOptions()
+      .find((option) => option.id === id);
+    if (
+      definition?.requiresReload &&
+      !definition.choices.some((choice) => choice.value === value)
+    ) {
+      return;
     }
+    this._optionOverrides.set(id, value);
+    adapter?.rawSetOption(id, value);
     for (const listener of this._listeners) {
       listener(id, value);
     }

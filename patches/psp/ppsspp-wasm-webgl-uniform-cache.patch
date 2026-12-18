@@ -1,0 +1,144 @@
+From: roothunter <antonio.ricciardi99@outlook.it>
+Subject: Reuse identical WebGL uniform values per linked program
+
+Extracted from root-hunter/ppsspp-wasm e536386db3edc73d0b94c64f0cfdf1656cdda654.
+Only the renderer cache is included; standalone networking and scheduling are not.
+
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.cpp b/Common/GPU/OpenGL/GLQueueRunner.cpp
+index 5bf0455..b21548e 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -221,6 +221,9 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 				glBindFragDataLocationIndexedEXT(program->program, 0, 0, "fragColor0");
+ 				glBindFragDataLocationIndexedEXT(program->program, 0, 1, "fragColor1");
+ 			}
++#endif
++#ifdef __EMSCRIPTEN__
++			program->uniformValues.Clear();
+ #endif
+ 			glLinkProgram(program->program);
+ 
+@@ -1055,6 +1058,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(float)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1f(loc, c.uniform4.v[0]); break;
+ 				case 2: glUniform2fv(loc, 1, c.uniform4.v); break;
+@@ -1074,6 +1081,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(GLuint)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1uiv(loc, 1, (GLuint *)c.uniform4.v); break;
+ 				case 2: glUniform2uiv(loc, 1, (GLuint *)c.uniform4.v); break;
+@@ -1093,6 +1104,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 			}
+ 			if (loc >= 0) {
+ 				_dbg_assert_(c.uniform4.count >=1 && c.uniform4.count <=4);
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniform4.v, c.uniform4.count * sizeof(GLint)))
++					break;
++#endif
+ 				switch (c.uniform4.count) {
+ 				case 1: glUniform1iv(loc, 1, (GLint *)c.uniform4.v); break;
+ 				case 2: glUniform2iv(loc, 1, (GLint *)c.uniform4.v); break;
+@@ -1111,10 +1126,12 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 				loc = curProgram->GetUniformLoc(c.uniformStereoMatrix4.name);
+ 			}
+ 			if (loc >= 0) {
+-				if (GetVRFBOIndex() == 0) {
+-					glUniformMatrix4fv(loc, 1, false, c.uniformStereoMatrix4.mData);
+-				} else {
+-					glUniformMatrix4fv(loc, 1, false, c.uniformStereoMatrix4.mData + 16);
++				const float *matrix = c.uniformStereoMatrix4.mData + (GetVRFBOIndex() == 0 ? 0 : 16);
++#ifdef __EMSCRIPTEN__
++				if (curProgram->uniformValues.Update(loc, (int)c.cmd, matrix, 16 * sizeof(float)))
++#endif
++				{
++					glUniformMatrix4fv(loc, 1, false, matrix);
+ 				}
+ 			}
+ 			if (GetVRFBOIndex() == 1 || GetVRPassesCount() == 1) {
+@@ -1133,6 +1150,10 @@ void GLQueueRunner::PerformRenderPass(const GLRStep &step, bool first, bool last
+ 				loc = curProgram->GetUniformLoc(c.uniformMatrix4.name);
+ 			}
+ 			if (loc >= 0) {
++#ifdef __EMSCRIPTEN__
++				if (!curProgram->uniformValues.Update(loc, (int)c.cmd, c.uniformMatrix4.m, 16 * sizeof(float)))
++					break;
++#endif
+ 				glUniformMatrix4fv(loc, 1, false, c.uniformMatrix4.m);
+ 			}
+ 			CHECK_GL_ERROR_IF_DEBUG();
+diff --git a/Common/GPU/OpenGL/GLRenderManager.h b/Common/GPU/OpenGL/GLRenderManager.h
+index e4f7308..72d2080 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.h
++++ b/Common/GPU/OpenGL/GLRenderManager.h
+@@ -18,6 +18,9 @@
+ #include "Common/GPU/OpenGL/GLFrameData.h"
+ #include "Common/GPU/OpenGL/GLCommon.h"
+ #include "Common/GPU/OpenGL/GLMemory.h"
++#ifdef __EMSCRIPTEN__
++#include "Common/GPU/OpenGL/GLUniformCache.h"
++#endif
+ 
+ class GLRInputLayout;
+ class GLPushBuffer;
+@@ -144,6 +147,9 @@ public:
+ 	};
+ 
+ 	GLuint program = 0;
++#ifdef __EMSCRIPTEN__
++	GLUniformValueCache uniformValues;
++#endif
+ 	std::vector<Semantic> semantics_;
+ 	std::vector<UniformLocQuery> queries_;
+ 	std::vector<Initializer> initialize_;
+diff --git a/Common/GPU/OpenGL/GLUniformCache.h b/Common/GPU/OpenGL/GLUniformCache.h
+new file mode 100644
+index 0000000..496f3ef
+--- /dev/null
++++ b/Common/GPU/OpenGL/GLUniformCache.h
+@@ -0,0 +1,33 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <unordered_map>
++
++// Owned by a single linked program and used only by the GL submission thread.
++// Compare raw bits so signed zero and NaN payloads retain their GL semantics.
++class GLUniformValueCache {
++public:
++	bool Update(int location, int kind, const void *value, size_t bytes) {
++		if (location < 0 || bytes == 0 || bytes > 64)
++			return true;
++		auto &entry = values_[location];
++		if (entry.bytes == bytes && entry.kind == kind && !std::memcmp(entry.value.data(), value, bytes))
++			return false;
++		entry.kind = kind;
++		entry.bytes = bytes;
++		std::memcpy(entry.value.data(), value, bytes);
++		return true;
++	}
++
++	void Clear() { values_.clear(); }
++
++private:
++	struct Entry {
++		std::array<uint8_t, 64> value{};
++		size_t bytes = 0;
++		int kind = 0;
++	};
++	std::unordered_map<int, Entry> values_;
++};

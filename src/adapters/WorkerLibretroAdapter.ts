@@ -1,6 +1,7 @@
 import type {
   CoreCapabilities,
   CoreOptionDefinition,
+  FrameMetrics,
   GameLoadOptions,
 } from '../core/types';
 import { BaseCoreBridge } from './BaseCoreBridge';
@@ -30,6 +31,7 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
   private _cachedDiscCount = 1;
   private _cachedSramPath = '/home/web_user/retroarch/userdata/saves/rom.srm';
   private _cachedFps = 60;
+  private _cachedFrameMetrics?: FrameMetrics;
   private _cachedMemorySize = 0;
   private _memoryView: Uint8Array | null = null;
   private _cleanupListeners: Array<() => void> = [];
@@ -250,6 +252,10 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
         this._audioBridge?.pushFrames(msg.left, msg.right);
         break;
       }
+      case 'frameMetrics': {
+        this._cachedFrameMetrics = msg.metrics;
+        break;
+      }
       case 'fps': {
         this._cachedFps = msg.fps;
         this.context?.onFpsUpdate?.(msg.fps);
@@ -344,6 +350,7 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
       safeOptions = { ...options, additionalFiles: normalized };
     }
 
+    this._cachedFrameMetrics = undefined;
     await this._rpc('loadGame', [payloadRom, safeOptions], transfer);
   }
 
@@ -352,6 +359,7 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
   }
 
   public override pause(): void {
+    this._cachedFrameMetrics = undefined;
     this._cmd('pause');
   }
 
@@ -504,8 +512,17 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
     this._cmd('rawSetSpeed', [ratio]);
   }
 
+  public rawGetFrameMetrics(): FrameMetrics | undefined {
+    return (
+      this._cachedFrameMetrics ??
+      (this.id === 'ppsspp'
+        ? { fps: Number.NaN, source: 'libretro-core' }
+        : undefined)
+    );
+  }
+
   public override rawGetFps(): number {
-    return this._cachedFps;
+    return this.rawGetFrameMetrics()?.fps ?? this._cachedFps;
   }
 
   public async rawTakeScreenshot(

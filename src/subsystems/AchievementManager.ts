@@ -1,6 +1,7 @@
 import type { ICoreAdapter } from '../adapters/ICoreAdapter';
 import type { AchievementDefinition, AchievementUser } from '../core/types';
 import { md5 } from '../utils/md5';
+import { hashPspGame } from '../utils/pspGameHash';
 
 export interface IAchievementManager {
   readonly user: AchievementUser | null;
@@ -47,6 +48,8 @@ export class AchievementManager implements IAchievementManager {
   private _hardcore = true;
   private _unlockedIds = new Set<number>();
   private _defaultApi = '/ra-api/dorequest.php';
+  private _lookupSequence = 0;
+  private _isPsp = false;
 
   constructor(
     private readonly _getAdapter: () => ICoreAdapter | null,
@@ -183,6 +186,8 @@ export class AchievementManager implements IAchievementManager {
   }
 
   public logout(): void {
+    this._lookupSequence++;
+    this._isPsp = false;
     this._user = null;
     this._achievements = [];
     this._gameHash = null;
@@ -196,25 +201,74 @@ export class AchievementManager implements IAchievementManager {
     });
   }
 
+  public async identifyPspGame(
+    source: Blob | Uint8Array | null,
+    title: string | undefined,
+    isCurrent: () => boolean,
+    apiEndpoint?: string,
+  ): Promise<void> {
+    const sequence = ++this._lookupSequence;
+    this._isPsp = true;
+    this._gameHash = null;
+    this._gameTitle = null;
+    this._gameId = null;
+    this._achievements = [];
+    this._unlockedIds.clear();
+    this._publishLookup('Identifying PSP game…');
+    try {
+      if (!source) throw new Error('No PSP disc source available.');
+      const hash = await hashPspGame(source);
+      if (!isCurrent() || sequence !== this._lookupSequence) return;
+      await this.loadAchievements(hash, title, apiEndpoint, true);
+    } catch (error) {
+      if (!isCurrent() || sequence !== this._lookupSequence) return;
+      this._publishLookup(
+        error instanceof Error ? error.message : 'Could not identify PSP game.',
+      );
+    }
+  }
+
+  private _publishLookup(message?: string): void {
+    this._emit('achievementsLoaded', {
+      gameId: this._gameId,
+      gameTitle: this._gameTitle,
+      achievements: this._achievements,
+      message,
+      psp: this._isPsp,
+    });
+  }
+
   public async loadAchievements(
     gameHash: string,
     fallbackTitle = 'Unknown',
     apiEndpoint = this._defaultApi,
+    psp = this._isPsp && this._gameHash === gameHash,
   ): Promise<AchievementDefinition[]> {
+    const sequence = ++this._lookupSequence;
+    this._isPsp = psp;
+    this._gameId = null;
     this._gameHash = gameHash;
     this._gameTitle = fallbackTitle;
     this._achievements = [];
     this._unlockedIds.clear();
 
     if (!this.isLoggedIn || !this._user) {
+      if (psp)
+        this._publishLookup(
+          'PSP hash ready. Connect your RetroAchievements account to look up the game.',
+        );
       return this._achievements;
     }
 
+    let message: string | undefined;
     try {
       // Resolve the RetroAchievements game ID from our calculated MD5
       const hashUrl = `${apiEndpoint}?r=gameid&m=${encodeURIComponent(gameHash)}`;
       const hashResp = await fetch(hashUrl);
+      if (!hashResp.ok)
+        throw new Error('RetroAchievements game lookup failed.');
       const hashData = await hashResp.json();
+      if (sequence !== this._lookupSequence) return [];
 
       if (hashData && hashData.Success && hashData.GameID) {
         this._gameId = Number(hashData.GameID);
@@ -222,7 +276,10 @@ export class AchievementManager implements IAchievementManager {
         // Fetch the official achievement definitions for this game
         const patchUrl = `${apiEndpoint}?r=patch&g=${this._gameId}&u=${encodeURIComponent(this._user.username)}&t=${encodeURIComponent(this._user.token || '')}`;
         const patchResp = await fetch(patchUrl);
+        if (!patchResp.ok)
+          throw new Error('RetroAchievements achievement list request failed.');
         const patchData = await patchResp.json();
+        if (sequence !== this._lookupSequence) return [];
 
         if (patchData && patchData.Success && patchData.PatchData) {
           const pd = patchData.PatchData;
@@ -245,20 +302,28 @@ export class AchievementManager implements IAchievementManager {
           for (const a of this._achievements) {
             if (a.unlocked) this._unlockedIds.add(a.id);
           }
+          if (psp && !this._achievements.length)
+            message = 'Game matched, but no achievements are available.';
+        } else if (psp) {
+          message =
+            'Game matched, but RetroAchievements did not return a list. Check your account connection.';
         }
+      } else if (psp) {
+        message =
+          'No RetroAchievements match for this PSP image. Check the supported versions.';
       }
     } catch (err) {
+      if (psp)
+        message =
+          'Could not reach RetroAchievements. Try reconnecting your account.';
       console.warn(
         '[AchievementManager] Error fetching achievements from RetroAchievements API:',
         err,
       );
     }
 
-    this._emit('achievementsLoaded', {
-      gameId: this._gameId,
-      gameTitle: this._gameTitle,
-      achievements: this._achievements,
-    });
+    if (sequence !== this._lookupSequence) return [];
+    this._publishLookup(message);
 
     return this._achievements;
   }
