@@ -1,0 +1,35 @@
+diff --git a/retrokit_frame_counter.h b/retrokit_frame_counter.h
+new file mode 100644
+--- /dev/null
++++ b/retrokit_frame_counter.h
+@@ -0,0 +1,30 @@
++#ifndef RETROKIT_FRAME_COUNTER_H
++#define RETROKIT_FRAME_COUNTER_H
++
++#include <stdint.h>
++#include <emscripten/emscripten.h>
++
++#ifdef __cplusplus
++#define RETROKIT_FRAME_EXTERN extern "C"
++#else
++#define RETROKIT_FRAME_EXTERN
++#endif
++
++/* The caller supplies its real rendered-frame counter. Its uint32_t value
++ * wraps naturally and stays independent of display refresh and frame pacing. */
++#define RETROKIT_EXPORT_FRAME_COUNT(read_count) \
++   RETROKIT_FRAME_EXTERN EMSCRIPTEN_KEEPALIVE uint32_t \
++   retrokit_get_video_frame_count(void) \
++   { \
++      return (uint32_t)(read_count); \
++   }
++
++/* Engines with a native rate (Dolphin) must not manufacture a frame counter. */
++#define RETROKIT_EXPORT_FRAME_RATE(read_rate) \
++   RETROKIT_FRAME_EXTERN EMSCRIPTEN_KEEPALIVE float \
++   retrokit_get_video_frame_rate(void) \
++   { \
++      return (float)(read_rate); \
++   }
++
++#endif

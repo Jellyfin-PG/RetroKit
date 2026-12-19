@@ -82,10 +82,33 @@ index 10d045c..33bdb4f 100644
 diff --git a/gfx/video_driver.c b/gfx/video_driver.c
 --- a/gfx/video_driver.c
 +++ b/gfx/video_driver.c
-@@ -15136,8 +15136,199 @@
+@@ -15109,9 +15109,20 @@
+    video_st->session_map_dirty      = true;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++#include "../retrokit_frame_counter.h"
++static uint32_t retrokit_video_frames;
++#endif
++
+ void video_driver_frame(const void *data, unsigned width,
+       unsigned height, size_t pitch)
+ {
++#ifdef __EMSCRIPTEN__
++   /* Both direct and slot-based libretro callbacks reach this entry point.
++    * NULL is a duplicate frame; the non-NULL HW framebuffer token is valid. */
++   if (data && width && height)
++      __atomic_fetch_add(&retrokit_video_frames, 1, __ATOMIC_RELAXED);
++#endif
+    video_driver_frame_inst(CORE_INSTANCE_MAIN_SLOT, data, width, height,
+          pitch);
+ }
+@@ -15134,6 +15145,180 @@
+          height, pitch); \
+ }
  CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_FRAME_CONSOLE)
- #endif
-
++#endif
++
 +#ifdef __EMSCRIPTEN__
 +#include <emscripten/emscripten.h>
 +
@@ -255,31 +278,9 @@ diff --git a/gfx/video_driver.c b/gfx/video_driver.c
 +/* A core can supply a better counter if its video callback resubmits
 + * an unchanged HW buffer (for example, PPSSPP at guest vblank). */
 +extern uint32_t retrokit_core_frame_count(void) __attribute__((weak));
-+static uint32_t retrokit_video_frames;
-+
-+uint32_t retrokit_get_video_frame_count(void)
-+{
-+   if (retrokit_core_frame_count)
-+      return retrokit_core_frame_count();
-+   return __atomic_load_n(&retrokit_video_frames, __ATOMIC_RELAXED);
-+}
-+
-+static void retrokit_video_refresh(const void *data, unsigned width,
-+      unsigned height, size_t pitch)
-+{
-+   /* Libretro uses NULL for a duplicate; a HW frame sentinel is valid. */
-+   if (data && width && height)
-+      __atomic_fetch_add(&retrokit_video_frames, 1, __ATOMIC_RELAXED);
-+   video_driver_frame(data, width, height, pitch);
-+}
-+#define RETROKIT_MAIN_VIDEO_REFRESH retrokit_video_refresh
-+#else
-+#define RETROKIT_MAIN_VIDEO_REFRESH video_driver_frame
-+#endif
-+
++RETROKIT_EXPORT_FRAME_COUNT(retrokit_core_frame_count
++      ? retrokit_core_frame_count()
++      : __atomic_load_n(&retrokit_video_frames, __ATOMIC_RELAXED))
+ #endif
+ 
  const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =
--   CORE_INSTANCE_SLOT_TABLE(video_driver_frame, video_driver_frame_shadow);
-+   CORE_INSTANCE_SLOT_TABLE(RETROKIT_MAIN_VIDEO_REFRESH, video_driver_frame_shadow);
-
- static void video_driver_reinit_context(settings_t *settings, int flags)
- {

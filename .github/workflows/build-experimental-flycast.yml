@@ -25,6 +25,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
           cd retroarch
+          git apply "${{ github.workspace }}/patches/shared/retrokit-frame-counter.patch"
           git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile Flycast WASM
@@ -128,6 +129,9 @@ jobs:
             -o "flycast_libretro.js"
           python3 -c 'p="flycast_libretro.js"; s=open(p,"r",encoding="utf-8").read(); s=s.replace("deleteContext:contextHandle=>{","deleteContext:contextHandle=>{if(!GL.contexts[contextHandle])return;",1); open(p,"w",encoding="utf-8").write(s)'
           cp -f "flycast_libretro.js" "flycast_libretro.wasm" "${{ github.workspace }}/dist-cores/"
+
+      - name: Verify shared RetroKit FPS export
+        run: python3 scripts/check-libretro-fps-export.py dist-cores
 
       - name: Upload Flycast core artifact
         uses: actions/upload-artifact@v4

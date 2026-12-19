@@ -44,6 +44,7 @@ jobs:
           git -C retroarch fetch --depth 1 origin 677d663b1c7cf982018f75ad91edba1102614a90
           git -C retroarch checkout -q --detach FETCH_HEAD
           cd retroarch
+          git apply "${{ github.workspace }}/patches/shared/retrokit-frame-counter.patch"
           git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile azahar (libretro)
@@ -233,6 +234,9 @@ jobs:
         with:
           name: azahar-diagnostics
           path: azahar-debug/*
+
+      - name: Verify shared RetroKit FPS export
+        run: python3 scripts/check-libretro-fps-export.py dist-cores
 
       - name: Upload azahar artifacts
         uses: actions/upload-artifact@v4

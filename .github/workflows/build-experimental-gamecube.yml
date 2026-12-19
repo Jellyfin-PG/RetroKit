@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube/gamecube-webgpu-ram.h') }}
+          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube/gamecube-webgpu-ram.h', 'patches/shared/retrokit-frame-counter.patch') }}
           restore-keys: |
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-
@@ -71,6 +71,7 @@ jobs:
           EMSDK_DIR="${EMSDK:?Emscripten SDK is not active}" JOBS=4 bash build.sh
           test -s web/dolphin.js
           test -s web/dolphin.wasm
+          grep -q -F "_retrokit_get_video_frame_rate" web/dolphin.js
           node --input-type=module --check < web/dolphin.js
           node -e 'const b=require("node:fs").readFileSync("web/dolphin.wasm"); new WebAssembly.Module(b); if(!b.includes(Buffer.from("retrokit-ram"))) throw Error("Missing RAM bridge")'
       - name: Stage the standalone GameCube player

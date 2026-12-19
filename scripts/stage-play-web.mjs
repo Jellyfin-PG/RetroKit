@@ -7,8 +7,8 @@ import { basename, join, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const [input, destination, ...options] = args;
-if (!input || !destination || options.some((arg) => arg !== "--require-symbols")) {
-  throw Error("Usage: node scripts/stage-play-web.mjs BUILD_DIRECTORY NEW_OUTPUT_DIRECTORY [--require-symbols]");
+if (!input || !destination || options.some((arg) => !["--require-symbols", "--require-frame-counter"].includes(arg))) {
+  throw Error("Usage: node scripts/stage-play-web.mjs BUILD_DIRECTORY NEW_OUTPUT_DIRECTORY [--require-symbols] [--require-frame-counter]");
 }
 let source = resolve(input);
 const output = resolve(destination);
@@ -36,6 +36,9 @@ if (syntax.error) throw syntax.error;
 if (syntax.status !== 0) throw Error(syntax.stderr || "Play.js did not parse as an ES module");
 const binary = readFileSync(join(source, "Play.wasm"));
 new WebAssembly.Module(binary);
+if (options.includes("--require-frame-counter") && !js.includes("_retrokit_get_video_frame_count")) {
+  throw Error("Missing shared RetroKit FPS export in Play.js");
+}
 function containsBinding(name) {
   return binary.includes(Buffer.from(name + "\0"));
 }

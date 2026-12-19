@@ -44,6 +44,7 @@ while read -r target mode patch extra; do
 done < <(tr -d '\r' < "$patch_dir/play-web-release.series")
 # The shared RetroArch patch targets Makefile.emscripten and runloop.c. The
 # standalone Play! frontend needs equivalent hooks in its own binding layer.
+git -C "$play" apply "$root/patches/shared/retrokit-frame-counter.patch"
 cp "$patch_dir/play-web-retrokit.h" "$play/Source/ui_js/RetroKitBridge.h"
 "${PYTHON:-python3}" - "$play" <<'PY'
 from pathlib import Path

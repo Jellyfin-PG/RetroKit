@@ -57,7 +57,7 @@ jobs:
         run: |
           export PLAY_SRC_SHA="$(git -C play-src rev-parse HEAD)"
           export PLAY_CODEGEN_SHA="$(git -C play-src/deps/CodeGen rev-parse HEAD)"
-          node scripts/stage-play-web.mjs play-src/build_cmake/build/wasm-ninja/Source/ui_js dist-play --require-symbols
+          node scripts/stage-play-web.mjs play-src/build_cmake/build/wasm-ninja/Source/ui_js dist-play --require-symbols --require-frame-counter
 
       - uses: actions/upload-artifact@v4
         with:

@@ -50,6 +50,7 @@ jobs:
           git -C retroarch checkout -q --detach FETCH_HEAD
           test "$(git -C retroarch rev-parse HEAD)" = "$RETROARCH_REF"
           cd retroarch
+          git apply "${{ github.workspace }}/patches/shared/retrokit-frame-counter.patch"
           git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile core (ppsspp)
@@ -130,6 +131,9 @@ jobs:
           }
           NODE
           unzip -tq dist-cores/ppsspp-assets.zip
+
+      - name: Verify shared RetroKit FPS export
+        run: python3 scripts/check-libretro-fps-export.py dist-cores
 
       - name: Upload PPSSPP core artifacts
         uses: actions/upload-artifact@v4

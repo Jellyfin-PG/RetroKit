@@ -9,6 +9,11 @@
 #include <utility>
 #include "AppConfig.h"
 #include "PS2VM_Preferences.h"
+#include "../../retrokit_frame_counter.h"
+
+// Supplied by the pinned PS2WEB frontend. Retain its legacy embind API.
+int getTotalFrames();
+RETROKIT_EXPORT_FRAME_COUNT(getTotalFrames())
 
 // Included by the pinned standalone frontend after its VM global is defined.
 namespace

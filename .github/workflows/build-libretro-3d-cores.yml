@@ -69,6 +69,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/libretro/RetroArch.git retroarch
           cd retroarch
+          git apply "${{ github.workspace }}/patches/shared/retrokit-frame-counter.patch"
           git apply "${{ github.workspace }}/patches/shared/retroarch-emscripten.patch"
 
       - name: Clone and compile 3D core (${{ matrix.name }})
@@ -155,6 +156,9 @@ jobs:
           if [ -f "${{ matrix.name }}_libretro.worker.js" ]; then
             cp -f "${{ matrix.name }}_libretro.worker.js" "${{ github.workspace }}/dist-cores/"
           fi
+
+      - name: Verify shared RetroKit FPS export
+        run: python3 scripts/check-libretro-fps-export.py dist-cores
 
       - name: Upload 3D core artifacts
         uses: actions/upload-artifact@v4

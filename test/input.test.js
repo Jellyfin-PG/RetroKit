@@ -456,6 +456,20 @@ test('Play! measures actual frame and PS2 clock rates without assuming 60 FPS', 
   assert.ok(Number.isNaN(adapter.rawGetFrameMetrics(4200).fps));
 });
 
+test('Play! prefers the shared native frame counter and keeps its legacy fallback', () => {
+  const adapter = new PlayAdapter();
+  let shared = 20;
+  let legacyReads = 0;
+  adapter._playModule = {
+    _retrokit_get_video_frame_count: () => shared,
+    getTotalFrames: () => { legacyReads += 1; return 9000; },
+  };
+  adapter.rawGetFrameMetrics(0);
+  shared += 59;
+  assert.equal(adapter.rawGetFrameMetrics(1000).fps, 59);
+  assert.equal(legacyReads, 0);
+});
+
 test('Play! counts across the signed native GS counter boundary', () => {
   const adapter = new PlayAdapter();
   let frameCounter = 0x7ffffffe;

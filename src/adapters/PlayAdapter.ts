@@ -260,7 +260,8 @@ export class PlayAdapter extends BaseCoreBridge {
     const core = this._playModule;
     const sample = {
       time,
-      frames: core?.getTotalFrames?.() as number | undefined,
+      frames: (core?._retrokit_get_video_frame_count?.() ??
+        core?.getTotalFrames?.()) as number | undefined,
       vblanks: core?.getVblanks?.() as number | undefined,
     };
     this._frameSample = sample;
