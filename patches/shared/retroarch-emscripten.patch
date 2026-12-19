@@ -7,7 +7,7 @@ index 9545fe1..35cb0de 100644
  _cmd_toggle_menu,_cmd_reload_config,_cmd_toggle_grab_mouse,_cmd_toggle_game_focus,_cmd_reset,_cmd_toggle_pause,_cmd_pause,_cmd_unpause,\
  _cmd_set_volume,_cmd_set_shader,_cmd_cheat_set_code,_cmd_cheat_get_code,_cmd_cheat_toggle_index,_cmd_cheat_get_code_state,_cmd_cheat_realloc,\
 -_cmd_cheat_get_size,_cmd_cheat_apply_cheats,EmscriptenSendCommand,EmscriptenReceiveCommandReply
-+_cmd_cheat_get_size,_cmd_cheat_apply_cheats,_retro_get_memory_data,_retro_get_memory_size,_retro_serialize,_retro_serialize_size,_retro_unserialize,_retro_cheat_reset,_retro_set_controller_port_device,_retrokit_set_input_active,_retrokit_set_joypad_button,_retrokit_set_analog_axis,_retrokit_get_video_frame_count,EmscriptenSendCommand,EmscriptenReceiveCommandReply
++_cmd_cheat_get_size,_cmd_cheat_apply_cheats,_retro_get_memory_data,_retro_get_memory_size,_retro_serialize,_retro_serialize_size,_retro_unserialize,_retro_cheat_reset,_retro_set_controller_port_device,_retrokit_set_input_active,_retrokit_set_joypad_button,_retrokit_set_analog_axis,_retrokit_get_video_frame_count,_retrokit_get_sram_revision,_retrokit_enable_save_file_events,EmscriptenSendCommand,EmscriptenReceiveCommandReply
  
 -EXPORTS := callMain,FS,PATH,ERRNO_CODES,ENV,stringToNewUTF8,UTF8ToString,Browser,EmscriptenSendCommand,EmscriptenReceiveCommandReply
 +EXPORTS := callMain,cwrap,HEAPU8,FS,PATH,ERRNO_CODES,ENV,stringToNewUTF8,UTF8ToString,Browser,EmscriptenSendCommand,EmscriptenReceiveCommandReply
@@ -82,11 +82,176 @@ index 10d045c..33bdb4f 100644
 diff --git a/gfx/video_driver.c b/gfx/video_driver.c
 --- a/gfx/video_driver.c
 +++ b/gfx/video_driver.c
-@@ -15136,8 +15136,34 @@
+@@ -15136,8 +15136,199 @@
  CORE_INSTANCE_FOR_CONSOLES(VIDEO_DRIVER_FRAME_CONSOLE)
  #endif
 
 +#ifdef __EMSCRIPTEN__
++#include <emscripten/emscripten.h>
++
++/* Sample the same live SAVE_RAM region the browser exports. Use JS heap
++ * reads even in threaded modules: this is an observation, not a C lock
++ * or a claim that the emulator has committed files to disk. No full copy
++ * is made on unchanged polls and no checks run in the render loop. */
++EM_JS(uint32_t, retrokit_observe_save_ram, (const void *data, uint32_t size), {
++   var ptr = data >>> 0;
++   var length = size >>> 0;
++   var watch = Module["retrokitSaveRamWatch"];
++   if (!ptr || !length || ptr > HEAPU8.length || length > HEAPU8.length - ptr)
++   {
++      if (watch)
++         watch.bytes = null;
++      return 0;
++   }
++   if (!watch)
++      watch = Module["retrokitSaveRamWatch"] = { bytes: null, revision: 0 };
++   var previous = watch.bytes;
++   var same = previous !== null && previous.length === length;
++   var i = 0;
++   if (same && (ptr & 3) === 0)
++   {
++      var words = new Uint32Array(previous.buffer, 0, length >>> 2);
++      var start = ptr >>> 2;
++      while (i < words.length && HEAPU32[start + i] === words[i])
++         i++;
++      same = i === words.length;
++      i *= 4;
++   }
++   while (same && i < length)
++   {
++      same = HEAPU8[ptr + i] === previous[i];
++      i++;
++   }
++   if (!same)
++   {
++      watch.bytes = HEAPU8.slice(ptr, ptr + length);
++      watch.revision = ((watch.revision + 1) >>> 0) || 1;
++   }
++   return watch.revision;
++});
++
++uint32_t retrokit_get_sram_revision(void)
++{
++   /* Zero means unavailable. Larger regions and file-backed saves retain
++    * the frontend's existing complete-snapshot fallback. */
++   size_t size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
++   if (!size || size > 8 * 1024 * 1024)
++      return retrokit_observe_save_ram(NULL, 0);
++   return retrokit_observe_save_ram(
++         retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), (uint32_t)size);
++}
++
++/* Real save-file signals from Emscripten's filesystem. Do not infer
++ * a live SRAM write from a file event: they are separate sources. */
++EM_JS(int, retrokit_install_save_file_events, (void), {
++   if (Module["retrokitSaveFileEvents"])
++      return 1;
++   if (typeof FS === "undefined" || !FS.open || !FS.close || !FS.write ||
++       !FS.rename || !FS.unlink || !FS.truncate || !FS.mknod)
++      return 0;
++   var root = "/home/web_user/retroarch/userdata/saves/";
++   var state = { revision: 1 };
++   Module["retrokitSaveFileEvents"] = state;
++   var dirty = new WeakSet();
++   var opening = null;
++   var pathOf = function(value) {
++      if (value && typeof value === "object")
++         value = FS.getPath(value);
++      if (typeof value !== "string" || !value)
++         return "";
++      var full = value[0] === "/" ? value : FS.cwd() + "/" + value;
++      var out = [];
++      var parts = full.split("/");
++      for (var i = 0; i < parts.length; i++)
++      {
++         if (parts[i] === "..")
++            out.pop();
++         else if (parts[i] && parts[i] !== ".")
++            out.push(parts[i]);
++      }
++      return "/" + out.join("/");
++   };
++   var isSave = function(path) { return path.indexOf(root) === 0; };
++   var notify = function(path) {
++      if (!isSave(path))
++         return;
++      state.revision = ((state.revision + 1) >>> 0) || 1;
++      try {
++         if (Module["retrokitOnSaveCommit"])
++            Module["retrokitOnSaveCommit"]();
++      } catch (_) {}
++   };
++   var recordMutation = function(path) {
++      if (!isSave(path))
++         return;
++      if (opening)
++         opening.add(path);
++      else
++         notify(path);
++   };
++   var originalOpen = FS.open;
++   FS.open = function() {
++      var outer = opening;
++      opening = new Set();
++      try {
++         var stream = originalOpen.apply(this, arguments);
++         if (opening.has(pathOf(stream.path)))
++            dirty.add(stream);
++         return stream;
++      } finally {
++         opening = outer;
++      }
++   };
++   var originalWrite = FS.write;
++   FS.write = function(stream) {
++      var result = originalWrite.apply(this, arguments);
++      if (result > 0 && typeof stream.path === "string" && isSave(stream.path))
++         dirty.add(stream);
++      return result;
++   };
++   var originalClose = FS.close;
++   FS.close = function(stream) {
++      var changed = dirty.delete(stream);
++      var path = changed ? pathOf(stream.path) : "";
++      var result = originalClose.apply(this, arguments);
++      if (changed)
++         notify(path);
++      return result;
++   };
++   var originalRename = FS.rename;
++   FS.rename = function(from, to) {
++      var result = originalRename.apply(this, arguments);
++      notify(pathOf(from));
++      notify(pathOf(to));
++      return result;
++   };
++   var originalUnlink = FS.unlink;
++   FS.unlink = function(path) {
++      var result = originalUnlink.apply(this, arguments);
++      notify(pathOf(path));
++      return result;
++   };
++   var originalTruncate = FS.truncate;
++   FS.truncate = function(path) {
++      var result = originalTruncate.apply(this, arguments);
++      recordMutation(pathOf(path));
++      return result;
++   };
++   var originalMknod = FS.mknod;
++   FS.mknod = function(path, mode) {
++      var result = originalMknod.apply(this, arguments);
++      if ((mode & 61440) === 32768)
++         recordMutation(pathOf(path));
++      return result;
++   };
++   return 1;
++});
++
++int retrokit_enable_save_file_events(void)
++{
++   return retrokit_install_save_file_events();
++}
++
 +/* A core can supply a better counter if its video callback resubmits
 + * an unchanged HW buffer (for example, PPSSPP at guest vblank). */
 +extern uint32_t retrokit_core_frame_count(void) __attribute__((weak));

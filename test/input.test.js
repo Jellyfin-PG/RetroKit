@@ -104,6 +104,76 @@ test('LibretroAdapter dispatches non-colliding synthetic KeyboardEvents for Play
   }
 });
 
+test('LibretroAdapter deduplicates the values actually written to the direct input bridge', async () => {
+  const adapter = new LibretroAdapter('ppsspp', 'PSP', 'psp', {});
+  const calls = [];
+  const makeModule = () => ({
+    _retrokit_set_joypad_button: (...args) => calls.push(['button', ...args]),
+    _retrokit_set_analog_axis: (...args) => calls.push(['axis', ...args]),
+    _cmd_reset: () => calls.push(['reset']),
+  });
+  adapter._module = makeModule();
+
+  // The first neutral input activates the patched bridge, even if the numeric
+  // value matches the default. Deadzone and same quantized sample are duplicates.
+  for (let sample = 0; sample < 120; sample++) {
+    adapter.rawSendButton(0, 0, false);
+    adapter.rawSendAxis(0, 0, sample % 2 ? 0.049 : 0);
+  }
+  assert.deepEqual(calls, [['button', 0, 0, 0], ['axis', 0, 0, 0, 0]]);
+  calls.length = 0;
+
+  for (let sample = 0; sample < 120; sample++) {
+    adapter.rawSendButton(0, 0, true);
+    adapter.rawSendButton(7, 0, true);
+    adapter.rawSendAxis(0, 3, sample % 2 ? 0.500001 : 0.5);
+    adapter.rawSendAxis(7, 3, -1);
+  }
+  adapter.rawSendButton(0, 0, false);
+  adapter.rawSendButton(0, 0, true); // A rapid re-press is not discarded.
+  adapter.rawSendButton(7, 0, false);
+  adapter.rawSendAxis(0, 3, 0);
+  adapter.rawSendAxis(0, 2, 1); // Distinct axis, despite sharing Player 1's stick.
+  adapter.rawSendAxis(7, 3, 0);
+  assert.deepEqual(calls, [
+    ['button', 0, 0, 1], ['button', 7, 0, 1],
+    ['axis', 0, 1, 1, 16384], ['axis', 7, 1, 1, -32767],
+    ['button', 0, 0, 0], ['button', 0, 0, 1], ['button', 7, 0, 0],
+    ['axis', 0, 1, 1, 0], ['axis', 0, 1, 0, 32767], ['axis', 7, 1, 1, 0],
+  ]);
+  calls.length = 0;
+
+  await adapter.restart();
+  adapter.rawSendButton(0, 0, true);
+  adapter.rawSendAxis(0, 2, 1);
+  adapter._module = makeModule();
+  adapter.rawSendButton(0, 0, true);
+  adapter.rawSendAxis(0, 2, 1);
+  assert.deepEqual(calls, [
+    ['reset'], ['button', 0, 0, 1], ['axis', 0, 1, 0, 32767],
+    ['button', 0, 0, 1], ['axis', 0, 1, 0, 32767],
+  ]);
+});
+
+test('LibretroAdapter still forwards equivalent values to non-Wasm gamepad fallback', () => {
+  const adapter = new LibretroAdapter('ppsspp', 'PSP', 'psp', {});
+  const calls = [];
+  adapter._module = {
+    gamepad: {
+      sendButton: (...args) => calls.push(['button', ...args]),
+      sendAxis: (...args) => calls.push(['axis', ...args]),
+    },
+  };
+  for (let sample = 0; sample < 2; sample++) {
+    adapter.rawSendButton(2, 12, false);
+    adapter.rawSendAxis(2, 1, 0.049);
+  }
+  assert.deepEqual(calls, [
+    ['button', 2, 12, false], ['axis', 2, 1, 0.049],
+    ['button', 2, 12, false], ['axis', 2, 1, 0.049],
+  ]);
+});
+
 test('EmulatorJSAdapter forwards all 4 players and axes to simulateInput', () => {
   const calls = [];
   const adapter = new EmulatorJSAdapter('mupen64plus_next', 'N64', 'n64', {

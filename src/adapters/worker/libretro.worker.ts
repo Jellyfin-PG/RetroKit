@@ -12,10 +12,14 @@ let offscreenCanvas: OffscreenCanvas | null = null;
 let memorySab: SharedArrayBuffer | null = null;
 let memoryView: Uint8Array | null = null;
 let memorySyncTimer: ReturnType<typeof setInterval> | null = null;
+let memoryMirrorDeadline = 0;
 let frameMetricsTimer: ReturnType<typeof setInterval> | null = null;
 let lastOptionsJson = '';
 let lastDiscCount = -1;
 let lastSramPath = '';
+let lastSramRevisionAvailable = false;
+let lastMemorySize = -1;
+let lastMemorySab: SharedArrayBuffer | null = null;
 
 function postToMain(msg: any, transfer: Transferable[] = []): void {
   (
@@ -30,60 +34,108 @@ function syncMetadata(): void {
   const options = adapter.rawGetOptions();
   const discCount = adapter.rawGetDiscCount();
   const sramPath = adapter.getSramPath();
+  const sramRevisionAvailable = adapter.hasSramRevisionSupport();
   const memorySize = adapter.rawGetMemorySize();
-
-  if (
-    memorySize > 0 &&
-    !memorySab &&
-    typeof SharedArrayBuffer !== 'undefined'
-  ) {
-    try {
-      memorySab = new SharedArrayBuffer(memorySize);
-      memoryView = new Uint8Array(memorySab);
-    } catch (_) {
-      memorySab = null;
-      memoryView = null;
-    }
-  }
 
   const optionsJson = JSON.stringify(options);
   if (
     optionsJson !== lastOptionsJson ||
     discCount !== lastDiscCount ||
     sramPath !== lastSramPath ||
-    memorySab
+    sramRevisionAvailable !== lastSramRevisionAvailable ||
+    memorySize !== lastMemorySize ||
+    memorySab !== lastMemorySab
   ) {
     lastOptionsJson = optionsJson;
     lastDiscCount = discCount;
     lastSramPath = sramPath;
+    lastSramRevisionAvailable = sramRevisionAvailable;
+    lastMemorySize = memorySize;
+    lastMemorySab = memorySab;
     postToMain({
       type: 'syncMeta',
       options,
       discCount,
       sramPath,
+      sramRevisionAvailable,
       memorySize,
       memorySab,
     });
   }
 }
 
-function syncGuestMemory(): void {
-  if (!adapter || !memoryView || memoryView.byteLength === 0) return;
-  const bytes = adapter.rawReadMemory(0, memoryView.byteLength);
-  if (bytes && bytes.byteLength === memoryView.byteLength) {
-    memoryView.set(bytes);
+function syncGuestMemory(): boolean {
+  if (!adapter || typeof SharedArrayBuffer === 'undefined') return false;
+  const size = adapter.rawGetMemorySize();
+  if (size <= 0) {
+    memoryView = null;
+    memorySab = null;
+    syncMetadata();
+    return false;
   }
+  if (memoryView?.byteLength === size) {
+    return adapter.copyMemoryInto(0, memoryView);
+  }
+  if (memoryView) {
+    memoryView = null;
+    memorySab = null;
+    syncMetadata();
+  }
+  try {
+    const next = new SharedArrayBuffer(size);
+    const view = new Uint8Array(next);
+    if (!adapter.copyMemoryInto(0, view)) return false;
+    memorySab = next;
+    memoryView = view;
+    syncMetadata();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function stopGuestMemoryMirror(): void {
+  if (memorySyncTimer !== null) clearInterval(memorySyncTimer);
+  memorySyncTimer = null;
+  memoryMirrorDeadline = 0;
+  memoryView = null;
+  memorySab = null;
+  syncMetadata();
+}
+
+function setGuestMemoryMirror(enabled: boolean, idleMs?: number): boolean {
+  if (!enabled) {
+    stopGuestMemoryMirror();
+    return true;
+  }
+  if (memorySyncTimer === null && !syncGuestMemory()) return false;
+  memoryMirrorDeadline = idleMs === undefined ? Infinity : Date.now() + idleMs;
+  if (memorySyncTimer === null) {
+    memorySyncTimer = setInterval(() => {
+      if (Date.now() >= memoryMirrorDeadline) stopGuestMemoryMirror();
+      else syncGuestMemory();
+    }, 50);
+  }
+  return true;
 }
 
 function collectTransferables(val: any): Transferable[] {
   if (!val) return [];
-  if (val instanceof Uint8Array && !(val.buffer instanceof SharedArrayBuffer)) {
+  if (
+    val instanceof Uint8Array &&
+    (typeof SharedArrayBuffer === 'undefined' ||
+      !(val.buffer instanceof SharedArrayBuffer))
+  ) {
     return [val.buffer];
   }
   if (typeof val === 'object' && !Array.isArray(val)) {
     const out: Transferable[] = [];
     for (const v of Object.values(val)) {
-      if (v instanceof Uint8Array && !(v.buffer instanceof SharedArrayBuffer)) {
+      if (
+        v instanceof Uint8Array &&
+        (typeof SharedArrayBuffer === 'undefined' ||
+          !(v.buffer instanceof SharedArrayBuffer))
+      ) {
         out.push(v.buffer);
       }
     }
@@ -160,6 +212,7 @@ async function handleInit(payload: {
       postToMain({ type: 'fps', fps });
       syncMetadata();
     },
+    onSaveCommit: () => postToMain({ type: 'saveCommit' }),
     onSramDirty: (data) => {
       const transfer = collectTransferables(data);
       postToMain({ type: 'sramDirty', data }, transfer);
@@ -193,14 +246,15 @@ self.onmessage = async (event: MessageEvent) => {
         result = true;
       } else if (method === 'rawTakeScreenshot') {
         result = await takeWorkerScreenshot(args[0], args[1]);
+      } else if (method === 'setMemoryMirroring') {
+        result = setGuestMemoryMirror(Boolean(args[0]), args[1]);
       } else if (!adapter) {
         throw new Error('Libretro worker adapter not initialized');
       } else {
+        if (method === 'loadGame') stopGuestMemoryMirror();
         result = await (adapter as any)[method](...args);
         if (method === 'loadGame') {
           syncMetadata();
-          if (memorySyncTimer) clearInterval(memorySyncTimer);
-          memorySyncTimer = setInterval(syncGuestMemory, 50);
           if (frameMetricsTimer) clearInterval(frameMetricsTimer);
           frameMetricsTimer = setInterval(() => {
             const metrics = adapter?.rawGetFrameMetrics();
@@ -211,10 +265,7 @@ self.onmessage = async (event: MessageEvent) => {
             clearInterval(frameMetricsTimer);
             frameMetricsTimer = null;
           }
-          if (memorySyncTimer) {
-            clearInterval(memorySyncTimer);
-            memorySyncTimer = null;
-          }
+          stopGuestMemoryMirror();
           if (method === 'destroy') {
             shim?.destroy();
             shim = null;

@@ -45,7 +45,11 @@ export type { IStateManager } from './subsystems/StateManager';
 export { StateManager } from './subsystems/StateManager';
 export type { ITimingManager } from './subsystems/TimingManager';
 export { TimingManager } from './subsystems/TimingManager';
-export type { IVideoManager } from './subsystems/VideoManager';
+export type {
+  DisplayScale,
+  DisplayScaleOption,
+  IVideoManager,
+} from './subsystems/VideoManager';
 export { VideoManager } from './subsystems/VideoManager';
 export { ArchiveExtractor } from './utils/ArchiveExtractor';
 export { crc32 } from './utils/crc32';

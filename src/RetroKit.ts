@@ -137,8 +137,8 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     }
 
     // Wire internal subsystem callbacks to engine events
-    this.sram.onSramModified((data) => {
-      this.emit('sramModified', { data });
+    this.sram.onSramModified((data, fileChanges) => {
+      this.emit('sramModified', { data, ...fileChanges });
     });
 
     this.options.onOptionChanged((id, value) => {
@@ -336,6 +336,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
       fetchHeaders: this._config.fetchHeaders,
       debug: this._config.debug,
       onFpsUpdate: (fps: number) => this.emit('fps', { fps }),
+      onSaveCommit: () => (this.sram as SramManager).notifySaveCommit(),
       onSramDirty: (data: Uint8Array | Record<string, Uint8Array>) =>
         this.emit('sramModified', { data }),
       onLog: (message: string, level: 'info' | 'warn' | 'error' = 'info') =>
@@ -397,6 +398,31 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     this._startFpsMonitoring();
     (this.video as any).updateLayout?.();
     this.emit('ready', { core: coreMeta.id, gameId });
+  }
+
+  /** On a Worker, copy only these bytes rather than starting a full RAM mirror. */
+  public async readMemory(
+    address: number,
+    length: number,
+  ): Promise<Uint8Array | null> {
+    const core = this._adapter;
+    if (
+      !core ||
+      !Number.isSafeInteger(address) ||
+      !Number.isSafeInteger(length) ||
+      address < 0 ||
+      length < 0
+    )
+      return null;
+    const bytes = core.rawReadMemoryAsync
+      ? await core.rawReadMemoryAsync(address, length)
+      : core.rawReadMemory(address, length);
+    return this._adapter === core ? bytes : null;
+  }
+
+  /** Keep a full synchronous Worker RAM mirror active until disabled. */
+  public async setMemoryMirroring(enabled: boolean): Promise<boolean> {
+    return (await this._adapter?.setMemoryMirroring?.(enabled)) ?? false;
   }
 
   public async play(): Promise<void> {

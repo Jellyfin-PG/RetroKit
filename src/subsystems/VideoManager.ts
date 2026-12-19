@@ -1,7 +1,24 @@
 import type { ICoreAdapter } from '../adapters/ICoreAdapter';
+import { CoreRegistry } from '../core/CoreRegistry';
+
+export type DisplayScale = 'fit' | 'stretch' | 'integer' | number;
+
+export interface DisplayScaleOption {
+  value: string;
+  label: string;
+}
+
+const FLEXIBLE_DISPLAY_SCALES: readonly DisplayScaleOption[] = [
+  { value: 'fit', label: 'Fit Screen (Aspect Ratio)' },
+  { value: 'stretch', label: 'Stretch to Fill' },
+];
 
 export interface IVideoManager {
   readonly aspectRatio: string;
+  readonly displayScale: DisplayScale;
+  getDisplayScaleOptions(): DisplayScaleOption[];
+  /** CSS display sizing only; returns false for unsupported or invalid input. */
+  setDisplayScale(scale: string | number): boolean;
   readonly rotation: number;
   readonly currentShader: string;
   setShader(
@@ -30,6 +47,13 @@ export interface IVideoManager {
 export class VideoManager implements IVideoManager {
   private _aspectRatio: 'auto' | '4:3' | '16:9' | 'stretch' | 'pixel-perfect' =
     'auto';
+  private _fixedDisplayScale: number | null = null;
+  private _displayReference: {
+    canvas: HTMLCanvasElement;
+    coreId: string | undefined;
+    width: number;
+    height: number;
+  } | null = null;
   private _rotation: 0 | 90 | 180 | 270 = 0;
   private _currentShader = 'disabled';
   private _resizeObserver: any = null;
@@ -49,6 +73,55 @@ export class VideoManager implements IVideoManager {
 
   public get aspectRatio(): string {
     return this._aspectRatio;
+  }
+
+  public get displayScale(): DisplayScale {
+    if (this._fixedDisplayScale !== null) return this._fixedDisplayScale;
+    if (this._aspectRatio === 'stretch') return 'stretch';
+    if (this._aspectRatio === 'pixel-perfect') return 'integer';
+    return 'fit';
+  }
+
+  public getDisplayScaleOptions(): DisplayScaleOption[] {
+    const options = FLEXIBLE_DISPLAY_SCALES.map((option) => ({ ...option }));
+    if (this._getDisplayTarget()?.tagName.toLowerCase() === 'ruffle-player') {
+      return options;
+    }
+    return [
+      ...options,
+      { value: 'integer', label: 'Auto Integer Scale' },
+      ...[1, 2, 3, 4].map((factor) => ({
+        value: String(factor),
+        label: `${factor}× Display Scale`,
+      })),
+    ];
+  }
+
+  public setDisplayScale(scale: string | number): boolean {
+    if (scale === 'fit' || scale === 'auto') {
+      this.setAspectRatio('auto');
+    } else if (scale === 'stretch' || scale === 'fill') {
+      this.setAspectRatio('stretch');
+    } else {
+      const isEmbeddedPlayer =
+        this._getDisplayTarget()?.tagName.toLowerCase() === 'ruffle-player';
+      if (isEmbeddedPlayer) return false;
+      if (scale === 'integer' || scale === 'pixel-perfect') {
+        this.setAspectRatio('pixel-perfect');
+        return true;
+      }
+      const factor =
+        typeof scale === 'number'
+          ? scale
+          : /^[1-9][0-9]*$/.test(scale)
+            ? Number(scale)
+            : NaN;
+      if (!Number.isSafeInteger(factor) || factor < 1) return false;
+      this._aspectRatio = 'pixel-perfect';
+      this._fixedDisplayScale = factor;
+      this.updateLayout();
+    }
+    return true;
   }
 
   public get rotation(): number {
@@ -153,7 +226,37 @@ export class VideoManager implements IVideoManager {
     mode: 'auto' | '4:3' | '16:9' | 'stretch' | 'pixel-perfect',
   ): void {
     this._aspectRatio = mode;
+    this._fixedDisplayScale = null;
+    this._displayReference = null;
     this.updateLayout();
+  }
+
+  private _displayBaseSize(canvas: HTMLCanvasElement): {
+    width: number;
+    height: number;
+  } {
+    const coreId = this._getAdapter()?.id;
+    const native = coreId
+      ? CoreRegistry.getCore(coreId)?.nativeDisplaySize
+      : undefined;
+    if (native) return native;
+    if (this._fixedDisplayScale === null) {
+      return { width: canvas.width || 240, height: canvas.height || 160 };
+    }
+    if (
+      this._displayReference?.canvas !== canvas ||
+      this._displayReference.coreId !== coreId
+    ) {
+      // Some WebGL frontends resize their drawing buffer to match CSS. Do not
+      // feed that resized output back into the next application of the scale.
+      this._displayReference = {
+        canvas,
+        coreId,
+        width: canvas.width || 240,
+        height: canvas.height || 160,
+      };
+    }
+    return this._displayReference;
   }
 
   public updateLayout(): void {
@@ -233,43 +336,37 @@ export class VideoManager implements IVideoManager {
         ? window.innerHeight
         : 600;
 
-    const cW = canvas.width || 240;
-    const cH = canvas.height || 160;
+    const base = this._displayBaseSize(canvas);
+    const explicitRatio =
+      this._aspectRatio === '4:3'
+        ? 4 / 3
+        : this._aspectRatio === '16:9'
+          ? 16 / 9
+          : null;
+    const width =
+      explicitRatio === null ? base.width : base.height * explicitRatio;
+    const height = base.height;
+    const quarterTurn = this._rotation === 90 || this._rotation === 270;
+    const fit = Math.min(
+      pW / (quarterTurn ? height : width),
+      pH / (quarterTurn ? width : height),
+    );
+    if (!(fit > 0)) return;
 
-    if (this._aspectRatio === 'pixel-perfect') {
-      const scale = Math.max(1, Math.floor(Math.min(pW / cW, pH / cH)));
-      canvas.style.aspectRatio = 'unset';
-      canvas.style.width = `${cW * scale}px`;
-      canvas.style.height = `${cH * scale}px`;
-      canvas.style.maxWidth = '100%';
-      canvas.style.maxHeight = '100%';
-      canvas.style.objectFit = 'contain';
-      return;
-    }
-
-    let targetRatio = cW / cH;
-    if (this._aspectRatio === '4:3') {
-      targetRatio = 4 / 3;
-    } else if (this._aspectRatio === '16:9') {
-      targetRatio = 16 / 9;
-    }
-
-    // Auto / 4:3 / 16:9: upscale to the highest resolution that fits the container bounds
-    canvas.style.aspectRatio = `${targetRatio}`;
-    canvas.style.maxWidth = '100%';
-    canvas.style.maxHeight = '100%';
+    // Fit and integer scaling use the same logical dimensions and both
+    // constrain the visible rectangle. The core may independently resize
+    // its drawing buffer to the CSS box; do not infer PSP aspect from it.
+    const scale =
+      this._aspectRatio === 'pixel-perfect' && fit >= 1
+        ? Math.min(this._fixedDisplayScale ?? Infinity, Math.floor(fit))
+        : fit;
+    canvas.style.aspectRatio =
+      this._aspectRatio === 'pixel-perfect' ? 'unset' : String(width / height);
+    canvas.style.width = `${width * scale}px`;
+    canvas.style.height = `${height * scale}px`;
+    canvas.style.maxWidth = quarterTurn ? 'none' : '100%';
+    canvas.style.maxHeight = quarterTurn ? 'none' : '100%';
     canvas.style.objectFit = 'contain';
-
-    const containerRatio = pW && pH ? pW / pH : targetRatio;
-    if (containerRatio > targetRatio) {
-      // Container is wider than the target aspect ratio -> scale to fill height, width scales proportionately
-      canvas.style.height = '100%';
-      canvas.style.width = 'auto';
-    } else {
-      // Container is taller than the target aspect ratio -> scale to fill width, height scales proportionately
-      canvas.style.width = '100%';
-      canvas.style.height = 'auto';
-    }
   }
 
   public setRotation(degrees: 0 | 90 | 180 | 270): void {
@@ -278,6 +375,7 @@ export class VideoManager implements IVideoManager {
     if (target) {
       target.style.transform = degrees === 0 ? 'none' : `rotate(${degrees}deg)`;
     }
+    this.updateLayout();
   }
 
   public setVsync(_enabled: boolean): void {
@@ -407,6 +505,7 @@ export class VideoManager implements IVideoManager {
       this._resizeObserver = null;
     }
     this._observedParent = null;
+    this._displayReference = null;
     if (this._shaderOverlay && this._shaderOverlay.parentNode) {
       this._shaderOverlay.parentNode.removeChild(this._shaderOverlay);
     }

@@ -382,3 +382,228 @@ test('The public core options API lists PPSSPP, Play!, and empty Dolphin control
   emu._adapter = null;
   await emu.destroy();
 });
+
+
+test('display scaling applies distinct CSS multipliers without rewriting PPSSPP or software canvas pixels', () => {
+  const { VideoManager } = require('../dist/retrokit.umd.cjs');
+  for (const fixture of [
+    { id: 'ppsspp', width: 480, height: 272 },
+    { id: 'gambatte', width: 160, height: 144 },
+  ]) {
+    const backingWidth = fixture.id === 'ppsspp' ? 378 : fixture.width;
+    const backingHeight = fixture.id === 'ppsspp' ? 284 : fixture.height;
+    const canvas = {
+      width: backingWidth, height: backingHeight, style: {}, tagName: 'canvas',
+      parentElement: { clientWidth: 1920, clientHeight: 1088 },
+    };
+    const video = new VideoManager(() => fixture, () => canvas);
+    const options = video.getDisplayScaleOptions();
+    assert.deepEqual(options.map(({ value }) => value), ['fit', 'stretch', 'integer', '1', '2', '3', '4']);
+    for (const factor of [1, 2, 3, 4]) {
+      assert.equal(video.setDisplayScale(String(factor)), true);
+      assert.equal(video.displayScale, factor);
+      assert.equal(canvas.style.width, String(fixture.width * factor) + 'px');
+      assert.equal(canvas.style.height, String(fixture.height * factor) + 'px');
+      assert.equal(canvas.width, backingWidth);
+      assert.equal(canvas.height, backingHeight);
+    }
+    assert.equal(video.setDisplayScale('stretch'), true);
+    assert.equal(canvas.style.width, '100%');
+    assert.equal(canvas.style.height, '100%');
+    assert.equal(canvas.style.objectFit, 'fill');
+  }
+});
+
+test('explicit display scale clamps to the viewport and honors later resize and legacy aspect changes', () => {
+  const { VideoManager } = require('../dist/retrokit.umd.cjs');
+  const parentElement = { clientWidth: 1000, clientHeight: 700 };
+  const canvas = { width: 480, height: 272, style: {}, tagName: 'canvas', parentElement };
+  const video = new VideoManager(() => null, () => canvas);
+  assert.ok(video.setDisplayScale(4));
+  assert.equal(canvas.style.width, '960px');
+  assert.equal(canvas.style.height, '544px');
+  parentElement.clientWidth = 240;
+  parentElement.clientHeight = 400;
+  video.updateLayout();
+  assert.equal(canvas.style.width, '240px');
+  assert.equal(canvas.style.height, '136px');
+  parentElement.clientWidth = 1920;
+  parentElement.clientHeight = 1088;
+  video.updateLayout();
+  assert.equal(canvas.style.width, '1920px');
+  assert.equal(video.setDisplayScale(0), false);
+  assert.equal(video.setDisplayScale('2.5'), false);
+  assert.equal(video.displayScale, 4);
+  video.setAspectRatio('4:3');
+  assert.equal(video.displayScale, 'fit');
+  assert.equal(canvas.style.aspectRatio, String(4 / 3));
+});
+
+test('display scaling only lists valid modes for a non-canvas Ruffle surface', () => {
+  const { VideoManager } = require('../dist/retrokit.umd.cjs');
+  const player = { tagName: 'RUFFLE-PLAYER', style: {}, config: {} };
+  const canvas = {
+    tagName: 'CANVAS',
+    style: { display: 'none' },
+    parentElement: { querySelector: () => player },
+  };
+  const video = new VideoManager(() => null, () => canvas);
+  assert.deepEqual(video.getDisplayScaleOptions().map(o => o.value), ['fit', 'stretch']);
+  assert.equal(video.setDisplayScale(2), false);
+  assert.equal(video.setDisplayScale('stretch'), true);
+  assert.equal(player.config.scale, 'exactFit');
+});
+
+
+test('CSS-driven output buffer resizing does not feed back into an explicit display scale', () => {
+  const { VideoManager } = require('../dist/retrokit.umd.cjs');
+  for (const id of ['ppsspp', 'gambatte']) {
+    const canvas = { width: 480, height: 272, style: {}, tagName: 'canvas',
+      parentElement: { clientWidth: 1920, clientHeight: 1088 } };
+    const video = new VideoManager(() => ({ id }), () => canvas);
+    assert.ok(video.setDisplayScale('2'));
+    canvas.width = 960;
+    canvas.height = 544;
+    video.updateLayout();
+    assert.equal(canvas.style.width, '960px');
+    assert.equal(canvas.style.height, '544px');
+    assert.ok(video.setDisplayScale('1'));
+    assert.equal(canvas.style.width, '480px');
+    assert.equal(canvas.style.height, '272px');
+  }
+});
+
+
+test('PPSSPP fit uses the logical aspect and bounds both axes without integer rounding', () => {
+  const { VideoManager } = require('../dist/retrokit.umd.cjs');
+  const parentElement = { clientWidth: 1920, clientHeight: 1080 };
+  const canvas = { width: 1280, height: 960, style: {}, tagName: 'canvas', parentElement };
+  const video = new VideoManager(() => ({ id: 'ppsspp' }), () => canvas);
+  const dims = () => [parseFloat(canvas.style.width), parseFloat(canvas.style.height)];
+  assert.equal(video.setDisplayScale('integer'), true);
+  assert.deepEqual(dims(), [1440, 816]);
+  assert.equal(video.setDisplayScale('fit'), true);
+  const [w, h] = dims();
+  assert.ok(w > 1905 && w < 1920);
+  assert.equal(h, 1080);
+  assert.ok(Math.abs(w / h - 480 / 272) < 1e-9);
+  assert.equal(canvas.style.objectFit, 'contain');
+
+  // A new RetroArch drawing buffer size must not change the PSP display ratio.
+  canvas.width = 1920;
+  canvas.height = 1080;
+  video.updateLayout();
+  assert.deepEqual(dims(), [w, h]);
+
+  parentElement.clientWidth = 360;
+  parentElement.clientHeight = 740;
+  video.updateLayout();
+  assert.deepEqual(dims(), [360, 204]);
+
+  // The visible width/height are swapped after a quarter turn.
+  video.setRotation(90);
+  const [rotatedWidth, rotatedHeight] = dims();
+  assert.ok(rotatedHeight <= 360);
+  assert.ok(rotatedWidth <= 740);
+  assert.ok(Math.abs(rotatedWidth / rotatedHeight - 480 / 272) < 1e-9);
+  assert.equal(canvas.style.transform, 'rotate(90deg)');
+});
+
+
+test('committed save notifications coalesce and keep the full snapshot plus exact file deltas', async () => {
+  const realSetInterval = globalThis.setInterval;
+  const realSetTimeout = globalThis.setTimeout;
+  let tick;
+  let committed;
+  let timers = 0;
+  let revision = 1;
+  let reads = 0;
+  let files = { 'PSP/SAVEDATA/old': Uint8Array.of(1), 'PSP/SAVEDATA/unchanged': Uint8Array.of(2) };
+  const adapter = {
+    capabilities: { sram: true },
+    rawGetSramRevision: async () => revision,
+    rawGetSram: async () => { reads++; return files; },
+  };
+  let manager;
+  try {
+    globalThis.setInterval = (fn) => {tick = fn; return {unref() {}};};
+    manager = new SramManager(() => adapter);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  try {
+    const observed = [];
+    manager.onSramModified((data, delta) => observed.push({data, delta}));
+    await tick();
+    await tick();
+    assert.equal(reads, 1);
+    files = { 'PSP/SAVEDATA/new': Uint8Array.of(3), 'PSP/SAVEDATA/unchanged': Uint8Array.of(2) };
+    revision++;
+    globalThis.setTimeout = (fn) => {committed = fn; timers++; return timers;};
+    manager.notifySaveCommit();
+    manager.notifySaveCommit();
+    assert.equal(timers, 1);
+    globalThis.setTimeout = realSetTimeout;
+    committed();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 2);
+    assert.deepEqual(observed.at(-1), {
+      data: files,
+      delta: {changedFiles: ['PSP/SAVEDATA/new'], removedFiles: ['PSP/SAVEDATA/old']},
+    });
+    await tick();
+    assert.equal(reads, 2);
+    assert.equal(observed.length, 2);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    manager.destroy();
+  }
+});
+
+test('libretro revision is opt-in and PPSSPP prioritizes its file revision over raw RAM', () => {
+  const nes = CoreRegistry.getCore('fceumm');
+  const psp = CoreRegistry.getCore('ppsspp');
+  const raw = new LibretroAdapter(nes.id, nes.name, nes.system, nes.capabilities);
+  raw._started = true;
+  raw._module = { HEAPU8: new Uint8Array(10), _retrokit_get_sram_revision: () => -1 };
+  assert.equal(raw.rawGetSramRevision(), 0xffffffff);
+  raw._module._retrokit_get_sram_revision = () => 0;
+  assert.equal(raw.rawGetSramRevision(), undefined);
+  raw._module._retrokit_get_sram_revision = () => 3;
+  raw._module.gameManager = {getSaveFile() {}};
+  assert.equal(raw.rawGetSramRevision(), undefined);
+
+  const stick = new LibretroAdapter(psp.id, psp.name, psp.system, psp.capabilities);
+  stick._started = true;
+  stick._module = { HEAPU8: new Uint8Array(10), _retrokit_get_sram_revision: () => 8 };
+  assert.equal(stick.rawGetSramRevision(), undefined);
+  stick._module.retrokitSaveFileEvents = {revision: 2};
+  assert.equal(stick.rawGetSramRevision(), undefined, 'first sample reconciles all files');
+  assert.equal(stick.rawGetSramRevision(), 2);
+  stick._module.retrokitSaveFileEvents.revision++;
+  assert.equal(stick.rawGetSramRevision(), 3);
+});
+
+
+test('save-file deltas never treat a previous game’s files as removed', async () => {
+  const install = globalThis.setInterval;
+  let tick;
+  let adapter = {capabilities:{sram:true}, rawGetSram: async () => ({old:Uint8Array.of(1)})};
+  let manager;
+  try {
+    globalThis.setInterval = fn => {tick = fn; return {unref(){}};};
+    manager = new SramManager(() => adapter);
+  } finally {
+    globalThis.setInterval = install;
+  }
+  try {
+    let delta;
+    manager.onSramModified((_data, change) => {delta=change;});
+    await tick();
+    adapter = {capabilities:{sram:true}, rawGetSram: async () => ({next:Uint8Array.of(2)})};
+    await tick();
+    assert.deepEqual(delta, {changedFiles:['next'], removedFiles:[]});
+  } finally {
+    manager.destroy();
+  }
+});

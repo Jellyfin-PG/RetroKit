@@ -151,7 +151,7 @@ When `useWorker` is enabled:
 - Audio Streaming and Auto-Unlock: Intercepts `rwebaudio` (`AudioBufferSourceNode` / `ScriptProcessorNode`) calls in the Worker and streams stereo `Float32Array` PCM frames to the main thread via an inline `AudioWorklet` ring buffer (`AudioWorkletBridge`, with a `ScriptProcessorNode` fallback), routing through `AudioManager` volume and 5-band EQ nodes and automatically resuming `AudioContext` on the first user gesture.
 - Input, Resize, and Screenshots: Forwards programmatic button and analog stick inputs (`rawSendButton` / `rawSendAxis`), physical keyboard/mouse events, visibility changes, and `ResizeObserver` geometry updates from the main thread into the Worker, and captures screenshots off-thread via `OffscreenCanvas.convertToBlob`.
 - Save States, SRAM, and Core Controls: Proxies save states (`rawSaveState` / `rawLoadState`), battery SRAM (`rawGetSram` / `rawSetSram` / `rawFlushSram` / `onSramDirty`), BIOS uploads, core options, cheats, and multi-disc swaps over `postMessage` using transferable `Uint8Array` buffers.
-- RetroAchievements and Synchronous Memory Inspection: Forwards `retroAchievements` credentials into the Worker on init and, when `SharedArrayBuffer` is available (via COOP/COEP headers), mirrors guest system RAM so `rawReadMemory()` remains synchronous for `rcheevos`.
+- RetroAchievements and Synchronous Memory Inspection: Forwards `retroAchievements` credentials into the Worker on init without starting a RAM mirror for native RetroArch achievements. Use `await emu.readMemory(address, length)` for a fresh range without mirroring guest RAM. Worker clients that need continuous synchronous access can await `emu.setMemoryMirroring(true)` and disable it when finished. With shared memory available, a legacy synchronous read starts a short-lived mirror and may return `null` until it is ready; the mirror stops if the reader goes idle.
 - Automatic Main-Thread Fallback: Checks `WorkerLibretroAdapter.isSupported(canvas)` and transparently falls back to the main-thread `LibretroAdapter` on environments without `Worker` or `OffscreenCanvas` support (and for non-Libretro core families).
 
 All existing subsystem APIs work identically in worker mode with no caller-side changes:
@@ -184,6 +184,16 @@ const sram = await emu.sram.getSram();
 // Off-thread screenshot capture
 const screenshotBlob = await emu.video.takeScreenshot('image/png');
 ```
+
+## Display scaling
+
+Use `emu.video.getDisplayScaleOptions()` for the current output and pass the selected value to `emu.video.setDisplayScale(value)`. For example, `setDisplayScale('2')` requests a 2× CSS display size on canvas cores. Fit, stretch, and automatic integer scaling are also available. Numeric scales cap at the largest whole multiplier that fits; a viewport smaller than the backing canvas scales down proportionately. The basis is the core's logical 1× size when known (480×272 for PSP), otherwise the canvas size before explicit scaling. RetroKit only changes CSS. A browser core may independently adapt its output buffer to the display size, but the setting does not change the emulator's internal render resolution. Core-specific rendering options remain on `emu.options`.
+
+## Save change events
+
+Subscribe to `emu.on('sramModified', ({ data, changedFiles, removedFiles }) => …)`. The `data` payload remains the complete save snapshot. Directory-backed saves can also list paths that changed or disappeared, so an incremental consumer doesn't have to upload unaffected files. Never treat the path list alone as a complete save.
+
+Rebuilt shared Emscripten libretro cores report filesystem save writes when the dirty file closes, and report rename, unlink, and standalone truncate operations. RetroKit coalesces these into a save check. PPSSPP's Memory Stick can use the file revision to skip unchanged directory copies, with periodic reconciliation for writes outside those hooks. The standard libretro API doesn't signal direct mutations of battery-backed memory; ordinary save RAM uses an exact, sampled revision and older or unsupported cores keep snapshot polling. Standalone engines keep their own save adapters and use the same public event.
 
 ## Input System
 

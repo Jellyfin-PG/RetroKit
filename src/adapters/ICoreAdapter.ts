@@ -14,6 +14,8 @@ export interface AdapterContext {
   fetchHeaders?: Record<string, string>;
   debug?: boolean;
   onFpsUpdate?: (fps: number) => void;
+  /** A runtime save file was changed; schedule a coalesced snapshot. */
+  onSaveCommit?: () => void;
   onSramDirty?: (data: Uint8Array | Record<string, Uint8Array>) => void;
   onLog?: (message: string, level?: 'info' | 'warn' | 'error') => void;
   retroAchievements?: {
@@ -60,17 +62,22 @@ export interface ICoreAdapter {
   // Live Memory Inspection (RetroAchievements / Debugging)
   rawReadMemory(address: number, length: number): Uint8Array | null;
   rawGetMemorySize(): number;
+  rawReadMemoryAsync?(
+    address: number,
+    length: number,
+  ): Promise<Uint8Array | null>;
+  setMemoryMirroring?(enabled: boolean): Promise<boolean>;
 
   // Battery SRAM / Memory Cards
   rawGetSram(): Promise<Uint8Array | Record<string, Uint8Array> | null>;
   rawSetSram(data: Uint8Array | Record<string, Uint8Array>): Promise<boolean>;
   rawFlushSram(): Promise<void>;
   /**
-   * Optional committed save revision. Return undefined if no reliable revision
+   * Optional observed save-data revision for change detection. Return undefined if no reliable revision
    * is available. A nonnegative safe integer must change whenever rawGetSram()
    * would return changed save data for this adapter.
    */
-  rawGetSramRevision?(): number | undefined;
+  rawGetSramRevision?(): number | undefined | Promise<number | undefined>;
   getSramPath(): string;
 
   // Core Options

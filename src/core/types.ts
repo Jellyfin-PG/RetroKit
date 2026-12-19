@@ -40,6 +40,8 @@ export interface CoreCapabilities {
  * Metadata defining a WebAssembly emulator core.
  */
 export interface CoreMetadata {
+  /** Logical 1× display size when a browser frontend resizes its output canvas. */
+  nativeDisplaySize?: { width: number; height: number };
   id: string;
   name: string;
   system: string;
@@ -351,7 +353,11 @@ export interface EmuEventMap {
   stop: void;
   stateSaved: { slot?: number; metadata: SaveStateMetadata };
   stateLoaded: { slot?: number };
-  sramModified: { data: Uint8Array | Record<string, Uint8Array> };
+  sramModified: {
+    data: Uint8Array | Record<string, Uint8Array>;
+    changedFiles?: readonly string[];
+    removedFiles?: readonly string[];
+  };
   discChanged: { disc: DiscInfo };
   optionChanged: { id: string; value: string };
   speedChanged: { fastForward: boolean; slowMotion: boolean; ratio: number };

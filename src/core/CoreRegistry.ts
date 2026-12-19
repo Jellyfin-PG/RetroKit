@@ -50,6 +50,7 @@ export class CoreRegistry {
 
     this.registerCore({
       id: 'ppsspp',
+      nativeDisplaySize: { width: 480, height: 272 },
       name: 'Sony PlayStation Portable (PPSSPP)',
       system: 'psp',
       family: 'libretro',

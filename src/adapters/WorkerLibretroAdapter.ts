@@ -29,11 +29,15 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
   >();
   private _cachedOptions: CoreOptionDefinition[] = [];
   private _cachedDiscCount = 1;
+  private _sramRevisionAvailable = false;
   private _cachedSramPath = '/home/web_user/retroarch/userdata/saves/rom.srm';
   private _cachedFps = 60;
   private _cachedFrameMetrics?: FrameMetrics;
   private _cachedMemorySize = 0;
   private _memoryView: Uint8Array | null = null;
+  private _memoryRequest: Promise<boolean> | null = null;
+  private _memoryLeaseUntil = 0;
+  private _memoryPinned = false;
   private _cleanupListeners: Array<() => void> = [];
   private _offscreenTransferred = false;
 
@@ -261,6 +265,10 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
         this.context?.onFpsUpdate?.(msg.fps);
         break;
       }
+      case 'saveCommit': {
+        this.context?.onSaveCommit?.();
+        break;
+      }
       case 'sramDirty': {
         this.context?.onSramDirty?.(msg.data);
         break;
@@ -270,6 +278,7 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
         break;
       }
       case 'syncMeta': {
+        this._sramRevisionAvailable = msg.sramRevisionAvailable === true;
         if (Array.isArray(msg.options)) this._cachedOptions = msg.options;
         if (typeof msg.discCount === 'number') {
           this._cachedDiscCount = msg.discCount;
@@ -280,8 +289,10 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
         if (typeof msg.memorySize === 'number') {
           this._cachedMemorySize = msg.memorySize;
         }
-        if (msg.memorySab && !this._memoryView) {
-          this._memoryView = new Uint8Array(msg.memorySab);
+        if (msg.memorySab !== this._memoryView?.buffer) {
+          this._memoryView = msg.memorySab
+            ? new Uint8Array(msg.memorySab)
+            : null;
         }
         break;
       }
@@ -351,6 +362,10 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
     }
 
     this._cachedFrameMetrics = undefined;
+    this._memoryView = null;
+    this._memoryLeaseUntil = 0;
+    this._memoryPinned = false;
+    this._cachedMemorySize = 0;
     await this._rpc('loadGame', [payloadRom, safeOptions], transfer);
   }
 
@@ -414,19 +429,89 @@ export class WorkerLibretroAdapter extends BaseCoreBridge {
     return this._rpc('rawSetBios', [name, copy], [copy.buffer]);
   }
 
+  private _isMemoryRange(address: number, length: number): boolean {
+    return (
+      Number.isSafeInteger(address) &&
+      Number.isSafeInteger(length) &&
+      address >= 0 &&
+      length >= 0 &&
+      this._cachedMemorySize > 0 &&
+      length <= this._cachedMemorySize - address
+    );
+  }
+
   public override rawReadMemory(
     address: number,
     length: number,
   ): Uint8Array | null {
+    if (!this._isMemoryRange(address, length)) return null;
+    const now = Date.now();
+    if (!this._memoryPinned && now >= this._memoryLeaseUntil) {
+      this._memoryView = null;
+    }
+    if (
+      !this._memoryRequest &&
+      typeof SharedArrayBuffer !== 'undefined' &&
+      (!this._memoryView ||
+        (!this._memoryPinned && this._memoryLeaseUntil - now < 1000))
+    ) {
+      // A synchronous reader starts a short lease. It may return null for
+      // the first read while the worker fills the mirror.
+      const idleMs = this._memoryPinned ? undefined : 2000;
+      this._memoryLeaseUntil = now + (idleMs ?? 0);
+      void this._requestMemoryMirror(true, idleMs);
+    }
     if (!this._memoryView) return null;
-    if (address < 0 || address + length > this._memoryView.byteLength) {
+    if (length > this._memoryView.byteLength - address) return null;
+    return this._memoryView.slice(address, address + length);
+  }
+
+  /** Fetch exactly the requested bytes without allocating a full RAM mirror. */
+  public async rawReadMemoryAsync(
+    address: number,
+    length: number,
+  ): Promise<Uint8Array | null> {
+    if (!this._isMemoryRange(address, length)) return null;
+    try {
+      return await this._rpc('rawReadMemory', [address, length]);
+    } catch (_) {
       return null;
     }
-    return this._memoryView.slice(address, address + length);
+  }
+
+  /** Opt in while synchronous memory consumers are active. */
+  public async setMemoryMirroring(enabled: boolean): Promise<boolean> {
+    this._memoryPinned = enabled;
+    this._memoryLeaseUntil = 0;
+    const ready = await this._requestMemoryMirror(enabled);
+    if (!ready) this._memoryPinned = false;
+    return ready;
+  }
+
+  private async _requestMemoryMirror(
+    enabled: boolean,
+    idleMs?: number,
+  ): Promise<boolean> {
+    const request = this._rpc<boolean>('setMemoryMirroring', [
+      enabled,
+      idleMs,
+    ]).catch(() => false);
+    this._memoryRequest = request;
+    try {
+      return await request;
+    } finally {
+      if (this._memoryRequest === request) this._memoryRequest = null;
+    }
   }
 
   public override rawGetMemorySize(): number {
     return this._cachedMemorySize;
+  }
+
+  public rawGetSramRevision(): Promise<number | undefined> | undefined {
+    return this._sramRevisionAvailable
+      ? this._rpc('rawGetSramRevision')
+      : undefined;
   }
 
   public override rawGetSram(): Promise<

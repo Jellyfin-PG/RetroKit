@@ -1,5 +1,13 @@
 import type { ICoreAdapter } from '../adapters/ICoreAdapter';
 
+interface SaveFileChanges {
+  changedFiles: string[];
+  removedFiles: string[];
+}
+
+type SramData = Uint8Array | Record<string, Uint8Array>;
+type SramListener = (data: SramData, fileChanges?: SaveFileChanges) => void;
+
 export interface ISramManager {
   getSram(): Promise<Uint8Array | Record<string, Uint8Array> | null>;
   setSram(
@@ -8,18 +16,17 @@ export interface ISramManager {
   ): Promise<boolean>;
   flushSram(): Promise<void>;
   isDirty(): boolean;
-  onSramModified(
-    callback: (data: Uint8Array | Record<string, Uint8Array>) => void,
-  ): () => void;
+  onSramModified(callback: SramListener): () => void;
   getSaveFilePath(): string;
 }
 
 export class SramManager implements ISramManager {
   private _isDirty = false;
-  private _lastData: Uint8Array | Record<string, Uint8Array> | null = null;
-  private _modifiedListeners = new Set<
-    (data: Uint8Array | Record<string, Uint8Array>) => void
-  >();
+  private _lastData: SramData | null = null;
+  private _lastDataAdapter: ICoreAdapter | null = null;
+  private _modifiedListeners = new Set<SramListener>();
+  private _commitTimer: ReturnType<typeof setTimeout> | null = null;
+  private _checkForChanges: (() => Promise<void>) | null = null;
   private _pollTimer: number | null = null;
 
   constructor(private readonly _getAdapter: () => ICoreAdapter | null) {
@@ -45,8 +52,11 @@ export class SramManager implements ISramManager {
     if (ok && options?.restart) {
       await adapter.restart();
     }
-    this._isDirty = false;
-    this._lastData = this._cloneSramSnapshot(data);
+    if (ok && this._getAdapter() === adapter) {
+      this._isDirty = false;
+      this._lastData = this._cloneSramSnapshot(data);
+      this._lastDataAdapter = adapter;
+    }
     return ok;
   }
 
@@ -61,9 +71,7 @@ export class SramManager implements ISramManager {
     return this._isDirty;
   }
 
-  public onSramModified(
-    callback: (data: Uint8Array | Record<string, Uint8Array>) => void,
-  ): () => void {
+  public onSramModified(callback: SramListener): () => void {
     this._modifiedListeners.add(callback);
     return () => this._modifiedListeners.delete(callback);
   }
@@ -78,7 +86,19 @@ export class SramManager implements ISramManager {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+    if (this._commitTimer !== null) clearTimeout(this._commitTimer);
+    this._commitTimer = null;
+    this._checkForChanges = null;
     this._modifiedListeners.clear();
+  }
+
+  public notifySaveCommit(): void {
+    if (this._pollTimer === null || this._commitTimer !== null) return;
+    // One in-game save often writes data, metadata, and an icon separately.
+    this._commitTimer = setTimeout(() => {
+      this._commitTimer = null;
+      void this._checkForChanges?.();
+    }, 150);
   }
 
   private _startDirtyWatchdog(): void {
@@ -86,37 +106,60 @@ export class SramManager implements ISramManager {
     let observedAdapter: ICoreAdapter | null = null;
     let observedRevision: number | undefined;
     // Periodically checks if the core's in-memory SRAM has changed (dirty detection)
-    const timer = setInterval(async () => {
+    const check = async () => {
       if (polling) return;
       const adapter = this._getAdapter();
       if (!adapter || !adapter.capabilities.sram) return;
 
-      const sample = adapter.rawGetSramRevision?.();
-      const revision =
-        sample !== undefined && Number.isSafeInteger(sample) && sample >= 0
-          ? sample
-          : undefined;
-      if (
-        revision !== undefined &&
-        observedAdapter === adapter &&
-        revision === observedRevision
-      )
-        return;
-
       polling = true;
       try {
+        let sample: number | undefined;
+        try {
+          const candidate = adapter.rawGetSramRevision?.();
+          sample =
+            typeof candidate === 'number' || candidate === undefined
+              ? candidate
+              : await candidate;
+        } catch (_) {
+          // Older runtimes or unavailable revision probes still read saves.
+        }
+        if (this._getAdapter() !== adapter || this._pollTimer === null) return;
+        const revision =
+          sample !== undefined && Number.isSafeInteger(sample) && sample >= 0
+            ? sample
+            : undefined;
+        if (
+          revision !== undefined &&
+          observedAdapter === adapter &&
+          revision === observedRevision
+        ) {
+          return;
+        }
+        if (revision === undefined) observedRevision = undefined;
+
         const current = await adapter.rawGetSram();
         if (this._getAdapter() !== adapter || this._pollTimer === null) return;
-        if (current) {
-          observedAdapter = adapter;
-          observedRevision = revision;
-        }
-        if (current && this._hasChanged(this._lastData, current)) {
+        if (!current) return;
+        observedAdapter = adapter;
+        observedRevision = revision;
+        const previous =
+          current instanceof Uint8Array || this._lastDataAdapter === adapter
+            ? this._lastData
+            : null;
+        const fileChanges = this._fileChanges(previous, current);
+        const changed = fileChanges
+          ? previous === null ||
+            previous instanceof Uint8Array ||
+            fileChanges.changedFiles.length > 0 ||
+            fileChanges.removedFiles.length > 0
+          : this._hasChanged(previous, current);
+        if (changed) {
           this._isDirty = true;
           this._lastData = this._cloneSramSnapshot(current);
+          this._lastDataAdapter = adapter;
           for (const listener of this._modifiedListeners) {
             try {
-              listener(current);
+              listener(current, fileChanges);
             } catch (err) {
               console.error(
                 '[SramManager] Error in onSramModified listener:',
@@ -125,16 +168,37 @@ export class SramManager implements ISramManager {
             }
           }
         }
+      } catch (_) {
+        // A core can close or switch while a worker save request is in flight.
       } finally {
         polling = false;
       }
-    }, 2500);
+    };
+    this._checkForChanges = check;
+    const timer = setInterval(check, 2500);
 
     // Prevent background watchdog timer from keeping Node process alive in tests or SSR
     if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
       (timer as any).unref();
     }
     this._pollTimer = timer as any;
+  }
+
+  private _fileChanges(
+    previous: SramData | null,
+    current: SramData,
+  ): SaveFileChanges | undefined {
+    if (current instanceof Uint8Array) return undefined;
+    const old = previous instanceof Uint8Array ? null : previous;
+    const changedFiles = Object.entries(current)
+      .filter(
+        ([path, bytes]) => !old?.[path] || !this._bytesEqual(old[path], bytes),
+      )
+      .map(([path]) => path);
+    const removedFiles = old
+      ? Object.keys(old).filter((path) => !Object.hasOwn(current, path))
+      : [];
+    return { changedFiles, removedFiles };
   }
 
   private _cloneSramSnapshot(

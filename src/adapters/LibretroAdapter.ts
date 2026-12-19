@@ -16,6 +16,13 @@ import type { AdapterContext } from './ICoreAdapter';
 
 let PPSSPP_ASSETS_CACHE: Record<string, Uint8Array> | null = null;
 
+// Reuse only small direct-ABI states; large states stay one-off allocations.
+const MAX_CACHED_STATE_BYTES = 1024 * 1024;
+const DIRECT_INPUT_PORT_COUNT = 8;
+const DIRECT_INPUT_BUTTON_COUNT = 16;
+const DIRECT_INPUT_CONTROLS_PER_PORT = DIRECT_INPUT_BUTTON_COUNT + 4;
+const DIRECT_INPUT_UNSENT = -32768; // Below the bridge's minimum axis value.
+
 /**
  * LibretroAdapter manages Emscripten-compiled Libretro cores from both
  * EmulatorJS data bundles and web.libretro.com (including retro8 for PICO-8).
@@ -27,6 +34,12 @@ export class LibretroAdapter extends BaseCoreBridge {
   public readonly capabilities: CoreCapabilities;
 
   private _module: any = null;
+  private _saveStateScratch: {
+    module: any;
+    ptr: number;
+    capacity: number;
+  } | null = null;
+  private _saveStateScratchInUse = false;
   private _romData: Uint8Array | null = null;
   private _romPath = '/home/web_user/retroarch/userdata/content/rom.bin';
   private _sramPath = '/home/web_user/retroarch/userdata/saves/rom.srm';
@@ -35,6 +48,7 @@ export class LibretroAdapter extends BaseCoreBridge {
   private _coreOptionsMap: Record<string, string> = {};
   private _additionalFiles: Array<{ name: string; data: Uint8Array }> = [];
   private _started = false;
+  private _nextSaveReconciliation = 0;
   private _pendingBios = new Map<string, Uint8Array>();
   private _isFastForward = false;
   private _isSlowMotion = false;
@@ -127,6 +141,17 @@ export class LibretroAdapter extends BaseCoreBridge {
     if (!this._module) return;
 
     if (!this._started) {
+      this._nextSaveReconciliation = 0;
+      if (
+        typeof this._module._retrokit_enable_save_file_events === 'function'
+      ) {
+        this._module.retrokitOnSaveCommit = () =>
+          this.context?.onSaveCommit?.();
+        try {
+          this._module._retrokit_enable_save_file_events();
+        } catch (_) {}
+      }
+
       this._started = true;
       if (typeof this._module.callMain === 'function') {
         try {
@@ -214,6 +239,7 @@ export class LibretroAdapter extends BaseCoreBridge {
 
   public override async restart(): Promise<void> {
     this._resetFrameSample();
+    this._forgetDirectInput();
     if (!this._module) return;
     if (this.isPausedInternal) {
       this.resume();
@@ -228,12 +254,14 @@ export class LibretroAdapter extends BaseCoreBridge {
 
   public override async destroy(): Promise<void> {
     await super.destroy();
+    this._forgetDirectInput();
     if (this._module) {
       if (typeof this._module.pauseMainLoop === 'function') {
         try {
           this._module.pauseMainLoop();
         } catch (_) {}
       }
+      this._releaseSaveStateScratch();
       if (this._module.PThread?.terminateAllThreads) {
         try {
           this._module.PThread.terminateAllThreads();
@@ -251,6 +279,79 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   // --- Save States ---
+  private _freeSaveStateScratch(module: any, ptr: number): void {
+    try {
+      module._free(ptr);
+    } catch (_) {
+      // A trapped or shut-down runtime may no longer expose a usable allocator.
+    }
+  }
+
+  private _releaseSaveStateScratch(): void {
+    const scratch = this._saveStateScratch;
+    this._saveStateScratch = null;
+    if (scratch) this._freeSaveStateScratch(scratch.module, scratch.ptr);
+  }
+
+  private _withSaveStateScratch<T>(
+    module: any,
+    size: number,
+    failure: T,
+    action: (ptr: number) => T,
+  ): T {
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      size > 0xffffffff ||
+      !module.HEAPU8 ||
+      typeof module._malloc !== 'function' ||
+      typeof module._free !== 'function'
+    ) {
+      return failure;
+    }
+
+    const canCache =
+      !this._saveStateScratchInUse &&
+      size > 0 &&
+      size <= MAX_CACHED_STATE_BYTES;
+    const cached = this._saveStateScratch;
+    if (
+      cached &&
+      (!canCache || cached.module !== module || cached.capacity < size)
+    ) {
+      this._releaseSaveStateScratch();
+    }
+
+    const scratch = canCache ? this._saveStateScratch : null;
+    if (canCache) {
+      // A synchronous callback reentering the adapter must use its own allocation.
+      this._saveStateScratch = null;
+      this._saveStateScratchInUse = true;
+    }
+    let ptr = scratch?.ptr ?? 0;
+    let succeeded = false;
+    try {
+      if (!ptr) ptr = module._malloc(size) >>> 0;
+      if (!ptr || ptr + size > module.HEAPU8.byteLength) return failure;
+      const result = action(ptr);
+      succeeded = result !== failure;
+      return result;
+    } finally {
+      if (canCache) this._saveStateScratchInUse = false;
+      if (ptr) {
+        if (canCache && succeeded && this._module === module) {
+          this._saveStateScratch = {
+            module,
+            ptr,
+            capacity: scratch?.capacity ?? size,
+          };
+        } else {
+          this._freeSaveStateScratch(module, ptr);
+        }
+      }
+    }
+  }
+
   public override async rawSaveState(_slot = 0): Promise<Uint8Array | null> {
     if (!this._module) return null;
 
@@ -278,20 +379,24 @@ export class LibretroAdapter extends BaseCoreBridge {
       typeof this._module._retro_serialize === 'function' &&
       typeof this._module._retro_serialize_size === 'function'
     ) {
-      const size = this._module._retro_serialize_size();
+      const module = this._module;
+      const size = module._retro_serialize_size();
       if (size > 0) {
-        const ptr = this._module._malloc(size);
-        const success = this._module._retro_serialize(ptr, size);
-        if (success) {
-          const result = new Uint8Array(
-            this._module.HEAPU8.buffer,
-            ptr,
-            size,
-          ).slice();
-          this._module._free(ptr);
-          return result;
-        }
-        this._module._free(ptr);
+        const state = this._withSaveStateScratch<Uint8Array | null>(
+          module,
+          size,
+          null,
+          (ptr) => {
+            if (!module._retro_serialize(ptr, size)) return null;
+            // The module may grow its heap during serialization. Copy from the
+            // current view so the caller owns bytes independent of future saves.
+            const heap = module.HEAPU8;
+            return ptr + size <= heap.byteLength
+              ? heap.slice(ptr, ptr + size)
+              : null;
+          },
+        );
+        if (state) return state;
       }
     }
 
@@ -461,11 +566,19 @@ export class LibretroAdapter extends BaseCoreBridge {
 
     // Fallback: direct Libretro C-binding deserialization when FS is unavailable
     if (typeof this._module._retro_unserialize === 'function') {
-      const ptr = this._module._malloc(data.byteLength);
-      this._module.HEAPU8.set(data, ptr);
-      const success = this._module._retro_unserialize(ptr, data.byteLength);
-      this._module._free(ptr);
-      if (success) return true;
+      const module = this._module;
+      // If the caller supplies a borrowed heap view, allocation may detach it.
+      const bytes =
+        data.buffer === module.HEAPU8?.buffer ? new Uint8Array(data) : data;
+      return this._withSaveStateScratch(
+        module,
+        bytes.byteLength,
+        false,
+        (ptr) => {
+          module.HEAPU8.set(bytes, ptr);
+          return Boolean(module._retro_unserialize(ptr, bytes.byteLength));
+        },
+      );
     }
 
     return false;
@@ -519,6 +632,62 @@ export class LibretroAdapter extends BaseCoreBridge {
     return out;
   }
 
+  private _usesMemoryStickSaves(): boolean {
+    return this.id === 'ppsspp' || this.system === 'psp';
+  }
+
+  public hasSramRevisionSupport(): boolean {
+    const mod = this._module;
+    if (
+      !this._started ||
+      !mod ||
+      typeof mod.gameManager?.getSaveFile === 'function'
+    ) {
+      return false;
+    }
+    return this._usesMemoryStickSaves()
+      ? Boolean(mod.retrokitSaveFileEvents)
+      : Boolean(mod.HEAPU8) &&
+          typeof mod._retrokit_get_sram_revision === 'function';
+  }
+
+  public rawGetSramRevision(): number | undefined {
+    const mod = this._module;
+    if (this._usesMemoryStickSaves()) {
+      if (
+        !this._started ||
+        typeof mod?.gameManager?.getSaveFile === 'function'
+      ) {
+        return undefined;
+      }
+      const revision = mod?.retrokitSaveFileEvents?.revision;
+      if (!Number.isInteger(revision) || revision <= 0) return undefined;
+      // Writes outside the instrumented FS calls still get a full check.
+      const now = Date.now();
+      if (now >= this._nextSaveReconciliation) {
+        this._nextSaveReconciliation = now + 30000;
+        return undefined;
+      }
+      return revision;
+    }
+    if (
+      !this._started ||
+      !mod?.HEAPU8 ||
+      typeof mod.gameManager?.getSaveFile === 'function' ||
+      typeof mod._retrokit_get_sram_revision !== 'function'
+    ) {
+      return undefined;
+    }
+    try {
+      const sample = mod._retrokit_get_sram_revision();
+      if (!Number.isInteger(sample)) return undefined;
+      // Emscripten can expose the Wasm i32 as a signed JavaScript number.
+      return sample >>> 0 || undefined;
+    } catch (_) {
+      return undefined;
+    }
+  }
+
   public override async rawGetSram(): Promise<
     Uint8Array | Record<string, Uint8Array> | null
   > {
@@ -532,6 +701,21 @@ export class LibretroAdapter extends BaseCoreBridge {
       return raw ? new Uint8Array(raw) : null;
     }
 
+    // Memory Stick data comes first; a leftover .srm must not hide PSP files.
+    if (this._usesMemoryStickSaves() && this._module.FS) {
+      const savesRoot = '/home/web_user/retroarch/userdata/saves';
+      const saveDataMap: Record<string, Uint8Array> = {};
+      for (const sub of ['PSP/SAVEDATA', 'PPSSPP/PSP/SAVEDATA']) {
+        this._collectDirectoryFilesRecursive(
+          this._module.FS,
+          savesRoot,
+          sub,
+          saveDataMap,
+        );
+      }
+      if (Object.keys(saveDataMap).length > 0) return saveDataMap;
+    }
+
     // Live RETRO_MEMORY_SAVE_RAM (id = 0) is authoritative while running
     if (
       this._started &&
@@ -542,8 +726,9 @@ export class LibretroAdapter extends BaseCoreBridge {
       try {
         const size = this._module._retro_get_memory_size(0);
         const ptr = size > 0 ? this._module._retro_get_memory_data(0) : 0;
-        if (ptr && size > 0) {
-          return new Uint8Array(this._module.HEAPU8.subarray(ptr, ptr + size));
+        const heap = this._module.HEAPU8 as Uint8Array;
+        if (ptr > 0 && size > 0 && size <= heap.length - ptr) {
+          return heap.slice(ptr, ptr + size);
         }
       } catch (_) {}
     }
@@ -570,23 +755,6 @@ export class LibretroAdapter extends BaseCoreBridge {
             return new Uint8Array(fileData);
           }
         } catch (_) {}
-      }
-
-      // Directory-based Memory Stick / SaveData cores (e.g. PPSSPP PSP/SAVEDATA)
-      if (this.id === 'ppsspp' || this.system === 'psp') {
-        const savesRoot = '/home/web_user/retroarch/userdata/saves';
-        const saveDataMap: Record<string, Uint8Array> = {};
-        for (const sub of ['PSP/SAVEDATA', 'PPSSPP/PSP/SAVEDATA']) {
-          this._collectDirectoryFilesRecursive(
-            this._module.FS,
-            savesRoot,
-            sub,
-            saveDataMap,
-          );
-        }
-        if (Object.keys(saveDataMap).length > 0) {
-          return saveDataMap;
-        }
       }
     }
 
@@ -733,37 +901,47 @@ export class LibretroAdapter extends BaseCoreBridge {
     return this.id === 'ppsspp' ? 2 : 0;
   }
 
+  private _getMemoryView(address: number, length: number): Uint8Array | null {
+    if (
+      !this._module ||
+      !Number.isSafeInteger(address) ||
+      !Number.isSafeInteger(length) ||
+      address < 0 ||
+      length < 0
+    )
+      return null;
+    try {
+      const mod = this._module;
+      const region = this._getMemoryInspectionRegion();
+      const totalSize = mod._retro_get_memory_size?.(region);
+      if (
+        !Number.isSafeInteger(totalSize) ||
+        totalSize <= 0 ||
+        length > totalSize - address
+      )
+        return null;
+      const ptr = mod._retro_get_memory_data?.(region) >>> 0;
+      const heap: Uint8Array | undefined = mod.HEAPU8;
+      if (!ptr || !heap || length > heap.length - ptr - address) return null;
+      return heap.subarray(ptr + address, ptr + address + length);
+    } catch (_) {
+      return null;
+    }
+  }
+
   public override rawReadMemory(
     address: number,
     length: number,
   ): Uint8Array | null {
-    if (!this._module) return null;
-    try {
-      if (typeof this._module._retro_get_memory_data === 'function') {
-        const ptr = this._module._retro_get_memory_data(
-          this._getMemoryInspectionRegion(),
-        );
-        const totalSize =
-          typeof this._module._retro_get_memory_size === 'function'
-            ? this._module._retro_get_memory_size(
-                this._getMemoryInspectionRegion(),
-              )
-            : 0;
-        if (
-          ptr &&
-          totalSize > 0 &&
-          address + length <= totalSize &&
-          this._module.HEAPU8
-        ) {
-          return new Uint8Array(
-            this._module.HEAPU8.buffer,
-            ptr + address,
-            length,
-          ).slice();
-        }
-      }
-    } catch (_) {}
-    return null;
+    return this._getMemoryView(address, length)?.slice() ?? null;
+  }
+
+  /** Internal one-copy path: do not allocate a full temporary RAM snapshot. */
+  public copyMemoryInto(address: number, destination: Uint8Array): boolean {
+    const view = this._getMemoryView(address, destination.byteLength);
+    if (!view) return false;
+    destination.set(view);
+    return true;
   }
 
   public override rawGetMemorySize(): number {
@@ -977,17 +1155,47 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   // --- Input ---
+  // The Emscripten bridge has 8 ports, each with 16 buttons and 4 axes.
+  // Cache the last value sent, not a default: even the first neutral input
+  // must reach Wasm so the direct bridge takes ownership from keyboard input.
+  private _directInputModule: any = null;
+  private _directInputValues = new Int16Array(
+    DIRECT_INPUT_PORT_COUNT * DIRECT_INPUT_CONTROLS_PER_PORT,
+  );
+
+  private _forgetDirectInput(): void {
+    this._directInputModule = null;
+  }
+
+  private _directInputSlot(player: number, control: number): number {
+    if (this._directInputModule !== this._module) {
+      this._directInputModule = this._module;
+      this._directInputValues.fill(DIRECT_INPUT_UNSENT);
+    }
+    return Number.isInteger(player) &&
+      player >= 0 &&
+      player < DIRECT_INPUT_PORT_COUNT
+      ? player * DIRECT_INPUT_CONTROLS_PER_PORT + control
+      : -1;
+  }
+
   public override rawSendButton(
     player: number,
     buttonId: number,
     pressed: boolean,
   ): void {
     if (typeof this._module?._retrokit_set_joypad_button === 'function') {
-      this._module._retrokit_set_joypad_button(
-        player,
-        buttonId,
-        pressed ? 1 : 0,
-      );
+      const slot =
+        Number.isInteger(buttonId) &&
+        buttonId >= 0 &&
+        buttonId < DIRECT_INPUT_BUTTON_COUNT
+          ? this._directInputSlot(player, buttonId)
+          : -1;
+      const value = pressed ? 1 : 0;
+      if (slot < 0 || this._directInputValues[slot] !== value) {
+        this._module._retrokit_set_joypad_button(player, buttonId, value);
+        if (slot >= 0) this._directInputValues[slot] = value;
+      }
       return;
     }
     if (
@@ -1076,18 +1284,23 @@ export class LibretroAdapter extends BaseCoreBridge {
     value: number,
   ): void {
     if (typeof this._module?._retrokit_set_analog_axis === 'function') {
+      if (!Number.isInteger(axisId) || axisId < 0 || axisId > 3) return;
       const deadzone = 0.05;
       const clamped = Math.max(-1, Math.min(1, value));
       const intVal =
         Math.abs(clamped) > deadzone ? Math.round(clamped * 32767) : 0;
-      if (axisId === 0) {
-        this._module._retrokit_set_analog_axis(player, 0, 0, intVal); // L_STICK_X
-      } else if (axisId === 1) {
-        this._module._retrokit_set_analog_axis(player, 0, 1, intVal); // L_STICK_Y
-      } else if (axisId === 2) {
-        this._module._retrokit_set_analog_axis(player, 1, 0, intVal); // R_STICK_X
-      } else if (axisId === 3) {
-        this._module._retrokit_set_analog_axis(player, 1, 1, intVal); // R_STICK_Y
+      const slot = this._directInputSlot(
+        player,
+        DIRECT_INPUT_BUTTON_COUNT + axisId,
+      );
+      if (slot < 0 || this._directInputValues[slot] !== intVal) {
+        this._module._retrokit_set_analog_axis(
+          player,
+          axisId >> 1,
+          axisId & 1,
+          intVal,
+        );
+        if (slot >= 0) this._directInputValues[slot] = intVal;
       }
       return;
     }
@@ -1565,7 +1778,9 @@ export class LibretroAdapter extends BaseCoreBridge {
           `Core script at "${coreScriptUrl}" did not provide a callable factory function.`,
         );
       }
-      this._module = await factory(moduleOverrides);
+      const module = await factory(moduleOverrides);
+      this._releaseSaveStateScratch();
+      this._module = module;
     } catch (err: any) {
       // If direct CDN import was attempted and failed due to CORS, attempt the local Vite proxy
       if (
@@ -1580,7 +1795,9 @@ export class LibretroAdapter extends BaseCoreBridge {
           if (typeof fallbackFactory === 'function') {
             moduleOverrides.locateFile = (path: string) =>
               `/libretro-cores/${path}`;
-            this._module = await fallbackFactory(moduleOverrides);
+            const module = await fallbackFactory(moduleOverrides);
+            this._releaseSaveStateScratch();
+            this._module = module;
             return;
           }
         } catch (fallbackErr: any) {
