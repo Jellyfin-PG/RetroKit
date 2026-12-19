@@ -61,8 +61,6 @@ def replace_once(path, old, new):
 
 main = src / "Main.cpp"
 replace_once(main, "void setFrameLimit(int on)\n{",
-             '#include "retrokit_restricted_session.h"\n'
-             'static retrokit::RestrictedSession s_retrokitSession;\n\n'
              'void setFrameLimit(int on)\n{\n'
              '    if(s_retrokitSession.restricted() && on == 0) return;')
 replace_once(main, "void setLimiterMode(int m) {",
@@ -74,6 +72,10 @@ replace_once(main, "void bootElf(std::string path)\n{",
 replace_once(main, "void bootDiscImage(std::string path)\n{",
              "void bootDiscImage(std::string path)\n{\n    s_retrokitSession.beginBoot();")
 replace_once(main, "int main(int argc, const char** argv)",
+             '#include "retrokit_restricted_session.h"\n'
+             'static retrokit::RestrictedSession s_retrokitSession;\n'
+             'void setFrameLimit(int on);\n'
+             'void setLimiterMode(int mode);\n'
              '#include "RetroKitBridge.h"\n\nint main(int argc, const char** argv)')
 replace_once(main, "CPH_GenericInput::GetFactoryFunction()",
              "[]() { return new RetroKitPadHandler(); }")

@@ -20,6 +20,18 @@ index 9545fe1..35cb0de 100644
 +
  LIBS   := -s USE_ZLIB=1
  CFLAGS := -s USE_ZLIB=1
+@@ -333,7 +333,10 @@
+
+ mv_libretro:
+ ifneq ($(strip $(libretro)),)
+-	$(Q)mv -f $(libretro) $(libretro_new) || true
++	$(Q)if test -f "$(libretro)"; then mv -f "$(libretro)" "$(libretro_new)"; \
++	elif ! test -f "$(libretro_new)"; then \
++	   echo "Missing Libretro archive: expected $(libretro) or $(libretro_new)" >&2; exit 1; \
++	fi
+ endif
+
+ $(TARGET): $(RARCH_OBJ) $(libretro_new) mv_libretro
 diff --git a/runloop.c b/runloop.c
 index 10d045c..33bdb4f 100644
 --- a/runloop.c
@@ -476,3 +488,22 @@ diff --git a/cheevos/cheevos.c b/cheevos/cheevos.c
              host = "https://retroachievements.org";
  #else
              host = "http://retroachievements.org";
+diff --git a/deps/rcheevos/src/rhash/aes.h b/deps/rcheevos/src/rhash/aes.h
+--- a/deps/rcheevos/src/rhash/aes.h
++++ b/deps/rcheevos/src/rhash/aes.h
+@@ -1,5 +1,15 @@
+ #ifndef AES_H
+ #define AES_H
++
++/* Keep the frontend's compatibility wrappers separate from any AES
++ * implementation already linked into the Libretro core. */
++#ifdef __EMSCRIPTEN__
++#define AES_init_ctx           retrokit_rcheevos_AES_init_ctx
++#define AES_init_ctx_iv        retrokit_rcheevos_AES_init_ctx_iv
++#define AES_ctx_set_iv         retrokit_rcheevos_AES_ctx_set_iv
++#define AES_CBC_decrypt_buffer retrokit_rcheevos_AES_CBC_decrypt_buffer
++#define AES_CTR_xcrypt_buffer  retrokit_rcheevos_AES_CTR_xcrypt_buffer
++#endif
+
+ /* AES-128 compatibility interface backed by libretro-common, derived from
+  * https://github.com/kokke/tiny-AES-c, with unused code excised.
