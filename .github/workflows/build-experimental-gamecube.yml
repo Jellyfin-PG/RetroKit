@@ -73,7 +73,7 @@ jobs:
           test -s web/dolphin.wasm
           grep -q -F "_retrokit_get_video_frame_rate" web/dolphin.js
           node --input-type=module --check < web/dolphin.js
-          node -e 'const b=require("node:fs").readFileSync("web/dolphin.wasm"); new WebAssembly.Module(b); if(!b.includes(Buffer.from("retrokit-ram"))||!b.includes(Buffer.from("retrokit-ra-hash"))||!b.includes(Buffer.from("retrokit-ra-events"))||!b.includes(Buffer.from("retrokit-ra-restrict "))||!b.includes(Buffer.from("retrokit-ra-boards"))||!b.includes(Buffer.from("retrokit-ra-presence"))) throw Error("Missing RAM or RetroAchievements bridge")'
+          node ../scripts/check-dolphin-webgpu-bridge.mjs web/dolphin.wasm
       - name: Stage the standalone GameCube player
         run: |
           mkdir -p dist-gamecube/web dist-gamecube/audio

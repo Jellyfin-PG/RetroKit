@@ -76,7 +76,8 @@ try {
   result.phase = 'boot';
   await core.loadGame(image, { name: 'fixture.iso', gameId: 'retrokit-fixture' });
   if (restricted) {
-    if (await core.loadSlot(0)) throw Error('Restricted slot load succeeded');
+    if (!await core.saveState(1)) throw Error('Restricted slot save failed');
+    if (await core.loadState(1)) throw Error('Restricted slot load succeeded');
     const bytes = await core.exportState();
     if (!bytes?.length) throw Error('Restricted state creation was blocked');
     if (await core.importState(bytes)) throw Error('Restricted core restored its own valid snapshot');
