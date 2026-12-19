@@ -258,6 +258,13 @@ export class GameCubeAdapter extends BaseCoreBridge {
     return (await this.runtime?.readMemory(offset, length)) ?? null;
   }
 
+  public rawReadMemoryAsync(
+    offset: number,
+    length: number,
+  ): Promise<Uint8Array | null> {
+    return this.readMemory(offset, length);
+  }
+
   public async getMemorySize(): Promise<number> {
     return (await this.runtime?.getMemorySize()) ?? 0;
   }

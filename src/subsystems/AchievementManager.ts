@@ -50,6 +50,8 @@ export class AchievementManager implements IAchievementManager {
   private _defaultApi = '/ra-api/dorequest.php';
   private _lookupSequence = 0;
   private _isPsp = false;
+  private _metadataGameId?: number;
+  private _metadataOnly = false;
 
   constructor(
     private readonly _getAdapter: () => ICoreAdapter | null,
@@ -131,13 +133,7 @@ export class AchievementManager implements IAchievementManager {
           softcoreScore: Number(data.SoftcoreScore || 0),
         };
         this._emit('achievementLogin', { user: this._user });
-        if (this._gameHash) {
-          this.loadAchievements(
-            this._gameHash,
-            this._gameTitle || undefined,
-            apiEndpoint,
-          ).catch(() => {});
-        }
+        this._refreshLookup(apiEndpoint);
         return { success: true, user: this._user };
       }
 
@@ -154,13 +150,7 @@ export class AchievementManager implements IAchievementManager {
             softcoreScore: 0,
           };
           this._emit('achievementLogin', { user: this._user });
-          if (this._gameHash) {
-            this.loadAchievements(
-              this._gameHash,
-              this._gameTitle || undefined,
-              apiEndpoint,
-            ).catch(() => {});
-          }
+          this._refreshLookup(apiEndpoint);
           return { success: true, user: this._user };
         }
       } catch (_) {}
@@ -185,10 +175,23 @@ export class AchievementManager implements IAchievementManager {
     }
   }
 
-  public logout(): void {
+  private _refreshLookup(apiEndpoint: string): void {
+    if (this._gameHash || this._metadataGameId) {
+      void this.loadAchievements(
+        this._gameHash,
+        this._gameTitle || undefined,
+        apiEndpoint,
+        this._isPsp,
+        this._metadataGameId,
+      );
+    }
+  }
+
+  public resetGameLookup(): void {
     this._lookupSequence++;
     this._isPsp = false;
-    this._user = null;
+    this._metadataGameId = undefined;
+    this._metadataOnly = false;
     this._achievements = [];
     this._gameHash = null;
     this._gameId = null;
@@ -201,14 +204,22 @@ export class AchievementManager implements IAchievementManager {
     });
   }
 
+  public logout(): void {
+    this._user = null;
+    this.resetGameLookup();
+  }
+
   public async identifyPspGame(
     source: Blob | Uint8Array | null,
     title: string | undefined,
     isCurrent: () => boolean,
     apiEndpoint?: string,
+    metadataGameId?: number,
   ): Promise<void> {
     const sequence = ++this._lookupSequence;
     this._isPsp = true;
+    this._metadataGameId = undefined;
+    this._metadataOnly = false;
     this._gameHash = null;
     this._gameTitle = null;
     this._gameId = null;
@@ -219,9 +230,29 @@ export class AchievementManager implements IAchievementManager {
       if (!source) throw new Error('No PSP disc source available.');
       const hash = await hashPspGame(source);
       if (!isCurrent() || sequence !== this._lookupSequence) return;
-      await this.loadAchievements(hash, title, apiEndpoint, true);
+      await this.loadAchievements(
+        hash,
+        title,
+        apiEndpoint,
+        true,
+        metadataGameId,
+      );
     } catch (error) {
       if (!isCurrent() || sequence !== this._lookupSequence) return;
+      if (
+        metadataGameId &&
+        Number.isSafeInteger(metadataGameId) &&
+        metadataGameId > 0
+      ) {
+        await this.loadAchievements(
+          null,
+          title,
+          apiEndpoint,
+          true,
+          metadataGameId,
+        );
+        return;
+      }
       this._publishLookup(
         error instanceof Error ? error.message : 'Could not identify PSP game.',
       );
@@ -239,13 +270,21 @@ export class AchievementManager implements IAchievementManager {
   }
 
   public async loadAchievements(
-    gameHash: string,
+    gameHash: string | null,
     fallbackTitle = 'Unknown',
     apiEndpoint = this._defaultApi,
     psp = this._isPsp && this._gameHash === gameHash,
+    metadataGameId?: number,
   ): Promise<AchievementDefinition[]> {
     const sequence = ++this._lookupSequence;
     this._isPsp = psp;
+    this._metadataGameId =
+      metadataGameId &&
+      Number.isSafeInteger(metadataGameId) &&
+      metadataGameId > 0
+        ? metadataGameId
+        : undefined;
+    this._metadataOnly = false;
     this._gameId = null;
     this._gameHash = gameHash;
     this._gameTitle = fallbackTitle;
@@ -263,15 +302,26 @@ export class AchievementManager implements IAchievementManager {
     let message: string | undefined;
     try {
       // Resolve the RetroAchievements game ID from our calculated MD5
-      const hashUrl = `${apiEndpoint}?r=gameid&m=${encodeURIComponent(gameHash)}`;
-      const hashResp = await fetch(hashUrl);
-      if (!hashResp.ok)
-        throw new Error('RetroAchievements game lookup failed.');
-      const hashData = await hashResp.json();
-      if (sequence !== this._lookupSequence) return [];
+      let matchedId: number | undefined;
+      if (gameHash) {
+        const hashUrl = `${apiEndpoint}?r=gameid&m=${encodeURIComponent(gameHash)}`;
+        const hashResp = await fetch(hashUrl);
+        if (!hashResp.ok)
+          throw new Error('RetroAchievements game lookup failed.');
+        const hashData = await hashResp.json();
+        if (sequence !== this._lookupSequence) return [];
+        const id = Number(hashData?.GameID);
+        if (hashData?.Success && Number.isSafeInteger(id) && id > 0)
+          matchedId = id;
+      }
 
-      if (hashData && hashData.Success && hashData.GameID) {
-        this._gameId = Number(hashData.GameID);
+      const gameId = matchedId ?? this._metadataGameId;
+      if (gameId) {
+        this._gameId = gameId;
+        this._metadataOnly = matchedId === undefined;
+        if (this._metadataOnly)
+          message =
+            'Achievement list from metadata. This image has not been verified for unlocks.';
 
         // Fetch the official achievement definitions for this game
         const patchUrl = `${apiEndpoint}?r=patch&g=${this._gameId}&u=${encodeURIComponent(this._user.username)}&t=${encodeURIComponent(this._user.token || '')}`;
@@ -348,7 +398,8 @@ export class AchievementManager implements IAchievementManager {
     achievementId: number,
     apiEndpoint = this._defaultApi,
   ): Promise<boolean> {
-    if (this._unlockedIds.has(achievementId)) return false;
+    if (this._metadataOnly || this._unlockedIds.has(achievementId))
+      return false;
     this._unlockedIds.add(achievementId);
 
     const match = this._achievements.find((a) => a.id === achievementId);

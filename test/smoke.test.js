@@ -307,6 +307,27 @@ test('PSP image matching hashes the disc files, skips unrelated bytes, and loads
     const pbp = Buffer.from([0, 80, 66, 80, 1, 2, 3]);
     await manager.identifyPspGame(pbp, 'fixture.pbp', () => true);
     assert.equal(manager.gameHash, createHash('md5').update(pbp).digest('hex'));
+
+    await manager.identifyPspGame(pbp, 'fallback.pbp', () => true, undefined, 8675);
+    assert.equal(manager.gameId, 8675);
+    assert.match(events.at(-1)[1].message, /not been verified/);
+    assert.equal(await manager.unlock(10), false);
+    assert.equal(manager.achievements[0].unlocked, false);
+    assert.equal(calls.some((query) => query.get('r') === 'awardachievement'), false);
+
+    await manager.identifyPspGame(null, 'fallback.cso', () => true, undefined, 8675);
+    assert.equal(manager.gameId, 8675);
+    assert.equal(manager.gameHash, null);
+
+    match = true;
+    await manager.identifyPspGame(pbp, 'matched.pbp', () => true, undefined, 8675);
+    assert.equal(manager.gameId, 4242);
+
+    const stale = manager.identifyPspGame(null, 'stale.cso', () => true, undefined, 8675);
+    manager.resetGameLookup();
+    await stale;
+    assert.equal(manager.gameId, null);
+    assert.deepEqual(manager.achievements, []);
   } finally {
     globalThis.fetch = fetchOriginal;
   }

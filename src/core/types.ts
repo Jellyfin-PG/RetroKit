@@ -160,6 +160,9 @@ export interface GameLoadOptions {
   /** Unique game ID used for state and SRAM scoping. */
   gameId?: string;
 
+  /** Metadata fallback for listing RetroAchievements when media identification cannot match. Does not verify the ROM for awards. */
+  retroAchievementsGameId?: number;
+
   /** Initial in-game battery SRAM or memory card data to inject. */
   initialSram?: Uint8Array | Record<string, Uint8Array>;
 

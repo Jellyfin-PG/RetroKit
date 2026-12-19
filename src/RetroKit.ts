@@ -216,6 +216,9 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     // We avoid loading multi-gigabyte blobs entirely into memory as a Uint8Array,
     // which would trigger RangeError: Invalid typed array length in V8.
     const achievementLoad = ++this._achievementLoad;
+    const achievementManager = this.achievements as AchievementManager;
+    const metadataGameId = options?.retroAchievementsGameId;
+    achievementManager.resetGameLookup();
     const isBlob = rom instanceof Blob;
     const isLargeMedia = isBlob && rom.size > 150 * 1024 * 1024;
 
@@ -269,14 +272,23 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
       }
 
       // Compute game hash and fetch RetroAchievements definitions only when logged in
-      if (coreMeta.id !== 'ppsspp' && this.achievements.isLoggedIn) {
+      if (
+        coreMeta.id !== 'ppsspp' &&
+        (this.achievements.isLoggedIn || metadataGameId)
+      ) {
         const hashTarget =
           romBytes.length > 150 * 1024 * 1024
             ? romBytes.subarray(0, 65536)
             : romBytes;
         const gameHash = this.achievements.computeGameHash(hashTarget);
-        this.achievements
-          .loadAchievements(gameHash, options?.fileName)
+        achievementManager
+          .loadAchievements(
+            gameHash,
+            options?.fileName,
+            undefined,
+            false,
+            metadataGameId,
+          )
           .catch((err) => {
             console.warn('[RetroKit] RetroAchievements lookup failed:', err);
           });
@@ -284,7 +296,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     } else if (
       coreMeta.id !== 'ppsspp' &&
       !directDisc &&
-      this.achievements.isLoggedIn
+      (this.achievements.isLoggedIn || metadataGameId)
     ) {
       // For large disc images, hash the initial sector slice for identifier lookup
       try {
@@ -292,20 +304,37 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
         const partialHash = this.achievements.computeGameHash(
           new Uint8Array(headerSlice),
         );
-        this.achievements
-          .loadAchievements(partialHash, options?.fileName)
+        if (achievementLoad !== this._achievementLoad) return;
+        achievementManager
+          .loadAchievements(
+            partialHash,
+            options?.fileName,
+            undefined,
+            false,
+            metadataGameId,
+          )
           .catch(() => {});
       } catch (_) {}
     }
 
+    if (directDisc && metadataGameId) {
+      void achievementManager.loadAchievements(
+        null,
+        options?.fileName,
+        undefined,
+        false,
+        metadataGameId,
+      );
+    }
+
     if (coreMeta.id === 'ppsspp') {
       const source = romBytes ?? (isBlob ? rom : null);
-      const manager = this.achievements as AchievementManager;
-      void manager.identifyPspGame(
+      void achievementManager.identifyPspGame(
         source,
         options?.fileName,
         () => achievementLoad === this._achievementLoad,
         this._config.retroAchievements?.apiEndpoint,
+        metadataGameId,
       );
     }
 

@@ -379,6 +379,7 @@ test('GameCubeAdapter forwards portable save state bytes, cards and raw input', 
     exportCards: async () => cards,
     importCards: async (files) => { sent.push(files); },
     flushCards: async () => { sent.push('flush'); },
+    readMemory: async (offset, length) => { sent.push([offset, length]); return Uint8Array.of(0x12, 0x34); },
     setButton: (name, pressed) => sent.push([name, pressed]),
     setAxis: (axis, value) => sent.push([axis, value]),
   };
@@ -390,7 +391,8 @@ test('GameCubeAdapter forwards portable save state bytes, cards and raw input', 
   adapter.rawSendButton(0, 8, true);
   adapter.rawSendButton(1, 8, true); // No second controller advertised.
   adapter.rawSendAxis(0, 2, -0.5);
-  assert.deepEqual(sent, [state, cards, 'flush', ['A', true], [2, -0.5]]);
+  assert.deepEqual(await adapter.rawReadMemoryAsync(0x8100, 2), Uint8Array.of(0x12, 0x34));
+  assert.deepEqual(sent, [state, cards, 'flush', ['A', true], [2, -0.5], [0x8100, 2]]);
 });
 
 test('PlayAdapter uses the VM card directories for both slots and requests a real reboot', async () => {
