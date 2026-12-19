@@ -105,6 +105,11 @@ jobs:
             fi
             git -C core-src apply --check "$patch_path"
             git -C core-src apply "$patch_path"
+            if [ "${{ matrix.name }}" = "mupen64plus_next" ]; then
+              cache_patch="${{ github.workspace }}/patches/n64/mupen64plus-next-wasm-uniform-cache.patch"
+              git -C core-src apply --check "$cache_patch"
+              git -C core-src apply "$cache_patch"
+            fi
             core_perf_args+=(HAVE_LTCG=1 AR=emar)
           else
             git clone --depth 1 --recursive "$CORE_REPO" core-src

@@ -1,0 +1,184 @@
+diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
+--- a/libretro-common/glsm/glsm.c
++++ b/libretro-common/glsm/glsm.c
+@@ -1670,9 +1670,9 @@
+    log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
+ #endif
+    GLuint temp = glCreateProgram();
+-   int i;
+-   for (i = 0; i < MAX_UNIFORMS; ++i)
+-      memset(&program_uniforms[temp][i], 0, sizeof(struct gl_program_uniforms));
++   /* WebGL program handles can exceed this fixed cache during normal play. */
++   if (temp < MAX_UNIFORMS)
++      memset(program_uniforms[temp], 0, sizeof(program_uniforms[temp]));
+    return temp;
+ }
+ 
+@@ -1969,6 +1969,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1f.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform1f(location, v0);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform1f != v0) {
+       glUniform1f(location, v0);
+       program_uniforms[gl_state.program][location].uniform1f = v0;
+@@ -1986,6 +1993,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1fv.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform1fv(location, count, value);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform1f != value[0]) {
+       glUniform1fv(location, count, value);
+       program_uniforms[gl_state.program][location].uniform1f = value[0];
+@@ -2003,6 +2017,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1iv.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform1iv(location, count, value);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform1i != value[0]) {
+       glUniform1iv(location, count, value);
+       program_uniforms[gl_state.program][location].uniform1i = value[0];
+@@ -2094,6 +2115,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform1i.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform1i(location, v0);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform1i != v0) {
+       glUniform1i(location, v0);
+       program_uniforms[gl_state.program][location].uniform1i = v0;
+@@ -2111,6 +2139,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2f.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform2f(location, v0, v1);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform2f[0] != v0 || program_uniforms[gl_state.program][location].uniform2f[1] != v1) {
+       glUniform2f(location, v0, v1);
+       program_uniforms[gl_state.program][location].uniform2f[0] = v0;
+@@ -2129,6 +2164,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2i.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform2i(location, v0, v1);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform2i[0] != v0 || program_uniforms[gl_state.program][location].uniform2i[1] != v1) {
+       glUniform2i(location, v0, v1);
+       program_uniforms[gl_state.program][location].uniform2i[0] = v0;
+@@ -2147,6 +2189,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform2fv.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform2fv(location, count, value);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform2f[0] != value[0] || program_uniforms[gl_state.program][location].uniform2f[1] != value[1]) {
+       glUniform2fv(location, count, value);
+       program_uniforms[gl_state.program][location].uniform2f[0] = value[0];
+@@ -2165,6 +2214,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3f.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform3f(location, v0, v1, v2);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform3f[0] != v0 || program_uniforms[gl_state.program][location].uniform3f[1] != v1 || program_uniforms[gl_state.program][location].uniform3f[2] != v2) {
+       glUniform3f(location, v0, v1, v2);
+       program_uniforms[gl_state.program][location].uniform3f[0] = v0;
+@@ -2184,6 +2240,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform3fv.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform3fv(location, count, value);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform3f[0] != value[0] || program_uniforms[gl_state.program][location].uniform3f[1] != value[1] || program_uniforms[gl_state.program][location].uniform3f[2] != value[2]) {
+       glUniform3fv(location, count, value);
+       program_uniforms[gl_state.program][location].uniform3f[0] = value[0];
+@@ -2203,6 +2266,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4i.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform4i(location, v0, v1, v2, v3);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform4i[0] != v0 || program_uniforms[gl_state.program][location].uniform4i[1] != v1 || program_uniforms[gl_state.program][location].uniform4i[2] != v2 || program_uniforms[gl_state.program][location].uniform4i[3] != v3) {
+       glUniform4i(location, v0, v1, v2, v3);
+       program_uniforms[gl_state.program][location].uniform4i[0] = v0;
+@@ -2223,6 +2293,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4f.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform4f(location, v0, v1, v2, v3);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform4f[0] != v0 || program_uniforms[gl_state.program][location].uniform4f[1] != v1 || program_uniforms[gl_state.program][location].uniform4f[2] != v2 || program_uniforms[gl_state.program][location].uniform4f[3] != v3) {
+       glUniform4f(location, v0, v1, v2, v3);
+       program_uniforms[gl_state.program][location].uniform4f[0] = v0;
+@@ -2243,6 +2320,13 @@
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUniform4fv.\n");
+ #endif
++   if (gl_state.program >= MAX_UNIFORMS ||
++       location < 0 || location >= MAX_UNIFORMS)
++   {
++      glUniform4fv(location, count, value);
++      return;
++   }
++
+    if (program_uniforms[gl_state.program][location].uniform4f[0] != value[0] || program_uniforms[gl_state.program][location].uniform4f[1] != value[1] || program_uniforms[gl_state.program][location].uniform4f[2] != value[2] || program_uniforms[gl_state.program][location].uniform4f[3] != value[3]) {
+       glUniform4fv(location, count, value);
+       program_uniforms[gl_state.program][location].uniform4f[0] = value[0];
