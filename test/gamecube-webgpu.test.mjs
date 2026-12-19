@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createGameCubeBridge, decodeRamReply } from '../patches/gamecube/gamecube-webgpu-bridge.mjs';
 
+const fixtureHash = '0123456789abcdef0123456789abcdef';
 const names = ['A', 'B', 'X', 'Y', 'Z', 'Start', 'L', 'R', 'DU', 'DD', 'DL', 'DR',
   'MU', 'MD', 'ML', 'MR', 'CU', 'CD', 'CL', 'CR', 'LA', 'RA'];
 
@@ -101,6 +102,20 @@ test('headless GameCube client uses a caller canvas, streams a Blob and flushes 
       } else if (m.t === 'cmd' && m.text.startsWith('retrokit-ram ')) {
         const [, id, , len] = m.text.split(' ');
         this.onmessage({data:{t:'notify',kind:'retrokit-ram',text:id + ':25165824:' + '2a'.repeat(Number(len))}});
+      } else if (m.t === 'cmd' && m.text.startsWith('retrokit-ra-')) {
+        const [request, ...payload] = m.text.split('\n');
+        const [cmd, id] = request.split(' ');
+        if (cmd === 'retrokit-ra-config') assert.deepEqual(payload, [
+          '9 0xH000010=1', 'L 9 board', 'P Display:', 'Score',
+        ]);
+        const replies = {
+          'retrokit-ra-hash': ['retrokit-ra-hash', fixtureHash],
+          'retrokit-ra-drain': ['retrokit-ra-events', '9'],
+          'retrokit-ra-boards': ['retrokit-ra-boards', '0;9,2,-17'],
+          'retrokit-ra-presence': ['retrokit-ra-presence', 'Score 4:17'],
+        };
+        const [kind, body] = replies[cmd] ?? ['retrokit-ra-control', '1'];
+        this.onmessage({data:{t:'notify',kind,text:id + ':' + body}});
       } else if (m.t === 'stop-and-flush') {
         u32[148 / 4] = 100;
         this.onmessage({data:{t:'fsdata',id:m.id,data:null}});
@@ -134,6 +149,22 @@ test('headless GameCube client uses a caller canvas, streams a Blob and flushes 
   core.setButton('A', true);
   assert.equal(new Float32Array(heap)[0], 1);
   assert.deepEqual(await core.readMemory(0, 2), Uint8Array.of(42, 42));
+  assert.deepEqual(await core.drainAchievementUnlocks(), []);
+  assert.equal(await core.identifyAchievementMedia(), fixtureHash);
+  assert.equal(await core.configureAchievementRules([{ id: 9, memAddr: 'bad\nrule' }]), false);
+  assert.equal(await core.configureAchievementRules([{ id: 9, memAddr: '0xH000010=1' }], {
+    leaderboards: [{ id: 9, memAddr: 'board' }], richPresence: 'Display:\nScore',
+  }), true);
+  assert.equal(await core.getRichPresence(), 'Score 4:17');
+  assert.deepEqual(await core.drainLeaderboardEvents(), {
+    overflow: false, events: [{ id: 9, type: 2, value: -17 }],
+  });
+  assert.deepEqual(await core.drainAchievementUnlocks(), [9]);
+  await core.stopAchievementTracking();
+  assert.deepEqual(await core.drainAchievementUnlocks(), []);
+  assert.equal(await core.getRichPresence(), null);
+  assert.equal(await core.drainLeaderboardEvents(), null);
   await core.destroy();
+  assert.equal(await core.identifyAchievementMedia(), null);
   assert.deepEqual(events.slice(-2).map((e) => e.t), ['stop-and-flush', 'terminated']);
 });

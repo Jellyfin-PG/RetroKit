@@ -49,7 +49,9 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
   if (budget.fixed) url.searchParams.set('grow', '0');
   const worker = new Worker(url, { type: 'module' });
 
-  const replies = new Map(), reads = new Map();
+  const replies = new Map(), reads = new Map(), hashes = new Map();
+  const achievements = new Map();
+  let achievementEnabled = false, achievementGeneration = 0, restrictedSession = false;
   let heap, shared, audio, renderer, raf, db, bootResult, gameKey;
   let ready, abort, readyFlag = false, nextId = 0, nextReadId = 0, busy = false, destroyed = false;
   const readiness = new Promise((resolve, reject) => { ready = resolve; abort = reject; });
@@ -68,6 +70,10 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
   function rpc(t, props, ms = 75000) {
     const id = ++nextId;
     return pending(replies, id, ms, () => worker.postMessage({ t, id, ...props }));
+  }
+  function achievementRequest(action, payload = '') {
+    const id = ++nextId;
+    return pending(achievements, id, 2500, () => cmd('retrokit-ra-' + action + ' ' + id + payload));
   }
   async function diskState(mode, path) {
     const reply = (await rpc('disk-state', { mode, path }))?.data;
@@ -94,6 +100,21 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
       if (m.kind === 'ready') { readyFlag = true; maybeReady(); }
       if (m.kind === 'booted' || m.kind === 'error') {
         bootResult?.(m.kind === 'booted' ? true : new Error(m.text));
+      }
+      if (m.kind === 'retrokit-ra-hash') {
+        const reply = /^(\d+):([0-9a-f]{32})?$/.exec(m.text);
+        if (reply) hashes.get(Number(reply[1]))?.finish(reply[2] ?? null);
+        return;
+      }
+      if (m.kind === 'retrokit-ra-presence' || m.kind === 'retrokit-ra-boards') {
+        const result = /^(\d+):([\s\S]*)$/.exec(m.text);
+        if (result) achievements.get(Number(result[1]))?.finish(result[2]);
+        return;
+      }
+      if (m.kind === 'retrokit-ra-control' || m.kind === 'retrokit-ra-events') {
+        const result = /^(\d+):([\d,]*)$/.exec(m.text);
+        if (result) achievements.get(Number(result[1]))?.finish(result[2]);
+        return;
       }
       if (m.kind === 'retrokit-ram') {
         const id = Number(m.text.split(':', 1)[0]);
@@ -126,6 +147,9 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
     try { return await run(); } finally { busy = false; }
   }
   async function stop() {
+    achievementGeneration++;
+    achievementEnabled = false;
+    for (const map of [hashes, achievements]) for (const waiter of map.values()) waiter.finish(null);
     const u32 = view();
     const i32 = new Int32Array(heap);
     Atomics.store(u32, (shared + S.ABORT_WAIT) >> 2, 1);
@@ -137,7 +161,7 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
   }
   async function saveSlot(slot, load) {
     return exclusive(async () => {
-      if (!gameKey || state() !== 2) return false;
+      if (!gameKey || state() !== 2 || (load && restrictedSession)) return false;
       const key = JSON.stringify([gameKey, slot]);
       db ??= await openSlots();
       return withStateSlot(key, async () => {
@@ -175,7 +199,7 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
 
   async function stateBytes(data) {
     return exclusive(async () => {
-      if (!gameKey || state() !== 2) return data ? false : null;
+      if (!gameKey || state() !== 2 || (data && restrictedSession)) return data ? false : null;
       const directory = await stateDirectory();
       const file = makeStateFile();
       try {
@@ -208,9 +232,100 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
     exportCards: () => exclusive(() => cardRequest('retrokit-card-export')),
     importCards: (cards) => exclusive(() => cardRequest('retrokit-card-import', { cards })),
     flushCards: () => exclusive(() => cardRequest('retrokit-card-flush')),
+    identifyAchievementMedia() {
+      if (destroyed || busy || !gameKey || state() !== 2 || hashes.size)
+        return Promise.resolve(null);
+      const id = ++nextId;
+      return pending(hashes, id, 10000, () => cmd('retrokit-ra-hash ' + id));
+    },
+    async configureAchievementRules(rules, { leaderboards = [], richPresence = '' } = {}) {
+      if (destroyed || busy || !gameKey || state() !== 2 || !Array.isArray(rules) ||
+          !Array.isArray(leaderboards) || leaderboards.length > 256 ||
+          typeof richPresence !== 'string' || richPresence.length > 131072 || richPresence.includes('\0') ||
+          (!rules.length && !leaderboards.length && !richPresence) ||
+          rules.length > 2048 || achievements.size) return false;
+      let size = 0;
+      const ids = new Set();
+      const records = [];
+      for (const rule of rules) {
+        if (!rule || !Number.isInteger(rule.id) || rule.id <= 0 || rule.id > 0xffffffff ||
+            ids.has(rule.id) || typeof rule.memAddr !== 'string' || !rule.memAddr.length ||
+            rule.memAddr.length > 32768 || !/^[\x20-\x7e]+$/.test(rule.memAddr)) return false;
+        ids.add(rule.id);
+        const record = rule.id + ' ' + rule.memAddr;
+        size += record.length + 1;
+        if (size > 4 * 1024 * 1024) return false;
+        records.push(record);
+      }
+      ids.clear();
+      for (const board of leaderboards) {
+        if (!board || !Number.isInteger(board.id) || board.id <= 0 || board.id > 0xffffffff ||
+            ids.has(board.id) || typeof board.memAddr !== 'string' || !board.memAddr.length ||
+            board.memAddr.length > 32768 || !/^[\x20-\x7e]+$/.test(board.memAddr)) return false;
+        ids.add(board.id);
+        const record = 'L ' + board.id + ' ' + board.memAddr;
+        size += record.length + 1;
+        if (size > 4 * 1024 * 1024) return false;
+        records.push(record);
+      }
+      if (richPresence) {
+        size += new TextEncoder().encode(richPresence).byteLength + 3;
+        if (size > 4 * 1024 * 1024) return false;
+        records.push('P ' + richPresence);
+      }
+      const generation = ++achievementGeneration;
+      achievementEnabled = false;
+      const ready = await achievementRequest('config', '\n' + records.join('\n'));
+      if (generation !== achievementGeneration) return false;
+      achievementEnabled = ready === '1';
+      if (!achievementEnabled && !destroyed && gameKey) cmd('retrokit-ra-clear ' + ++nextId);
+      return achievementEnabled;
+    },
+    async drainAchievementUnlocks() {
+      if (!achievementEnabled || destroyed || busy || !gameKey || state() !== 2 || achievements.size) return [];
+      const result = await achievementRequest('drain');
+      return achievementEnabled && result ? result.split(',').map(Number).filter((id) =>
+        Number.isSafeInteger(id) && id > 0 && id <= 0xffffffff) : [];
+    },
+    async getRichPresence() {
+      if (!achievementEnabled || destroyed || busy || !gameKey || state() !== 2 || achievements.size) return null;
+      const generation = achievementGeneration;
+      const result = await achievementRequest('presence');
+      return generation === achievementGeneration && achievementEnabled ? result : null;
+    },
+    async drainLeaderboardEvents() {
+      if (!achievementEnabled || destroyed || busy || !gameKey || state() !== 2 || achievements.size) return null;
+      const generation = achievementGeneration;
+      const result = await achievementRequest('boards');
+      if (!result || generation !== achievementGeneration || !achievementEnabled) return null;
+      const [overflow, ...rows] = result.split(';');
+      if (overflow === '1') return { overflow: true, events: [] };
+      if (overflow !== '0' || rows.length > 1024) return null;
+      const events = [];
+      for (const row of rows) {
+        if (!/^\d+,[012],-?\d+$/.test(row)) return null;
+        const [id, type, value] = row.split(',').map(Number);
+        if (!Number.isInteger(id) || id <= 0 || id > 0xffffffff ||
+            !Number.isInteger(value) || value < -2147483648 || value > 2147483647) return null;
+        events.push({ id, type, value });
+      }
+      return { overflow: false, events };
+    },
+    async stopAchievementTracking() {
+      achievementGeneration++;
+      achievementEnabled = false;
+      for (const waiter of achievements.values()) waiter.finish(null);
+      if (!destroyed && gameKey) await achievementRequest('clear');
+    },
+    restrictSession: () => exclusive(async () => {
+      if (restrictedSession) return true;
+      if (gameKey || state() !== 100 || achievements.size) return false;
+      restrictedSession = (await achievementRequest('restrict')) === '1';
+      return restrictedSession;
+    }),
     getFps: () => destroyed ? 0 : new Float32Array(heap)[(shared + S.FPS) >> 2] ?? 0,
     setSpeed: (ratio) => {
-      if (!destroyed && Number.isFinite(ratio) && ratio > 0) cmd('set speed ' + ratio);
+      if (!destroyed && Number.isFinite(ratio) && ratio > 0 && (!restrictedSession || ratio >= 1)) cmd('set speed ' + ratio);
     },
     loadGame(file, { name = file?.name, gameId } = {}) {
       if (!(file instanceof Blob) || typeof name !== 'string' ||
@@ -251,7 +366,7 @@ export async function createGameCube({ canvas, onEvent = () => {} } = {}) {
       renderer.destroy();
       worker.terminate();
       db?.close();
-      for (const map of [replies, reads]) for (const waiter of map.values()) waiter.finish(null);
+      for (const map of [replies, reads, hashes, achievements]) for (const waiter of map.values()) waiter.finish(null);
     }),
   });
 }

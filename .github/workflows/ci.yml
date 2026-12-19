@@ -30,6 +30,23 @@ jobs:
       - name: Run lint, typecheck, build & test suite
         run: npm test
 
+  native-achievements:
+    name: Standalone RetroAchievements Runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: RetroAchievements/rcheevos
+          ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
+          path: rcheevos
+          persist-credentials: false
+      - name: Check official evaluator against memory fixtures
+        run: |
+          cmake -S test/standalone-achievements -B build/standalone-achievements -DCMAKE_BUILD_TYPE=Debug -DRCHEEVOS_SOURCE_DIR="$GITHUB_WORKSPACE/rcheevos"
+          cmake --build build/standalone-achievements --parallel
+          ctest --test-dir build/standalone-achievements --output-on-failure
+
   security-audit:
     name: Dependency Vulnerability Audit
     runs-on: ubuntu-latest

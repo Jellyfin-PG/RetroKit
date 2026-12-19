@@ -2,16 +2,22 @@ diff --git a/Makefile.emscripten b/Makefile.emscripten
 index 9545fe1..35cb0de 100644
 --- a/Makefile.emscripten
 +++ b/Makefile.emscripten
-@@ -142,9 +142,9 @@ OBJDIR := obj-emscripten
+@@ -142,9 +142,15 @@ OBJDIR := obj-emscripten
  EXPORTED_FUNCTIONS = _main,_malloc,_free,_cmd_savefiles,_cmd_save_state,_cmd_load_state,_cmd_undo_save_state,_cmd_undo_load_state,_cmd_toggle_fullscreen,_cmd_take_screenshot,\
  _cmd_toggle_menu,_cmd_reload_config,_cmd_toggle_grab_mouse,_cmd_toggle_game_focus,_cmd_reset,_cmd_toggle_pause,_cmd_pause,_cmd_unpause,\
  _cmd_set_volume,_cmd_set_shader,_cmd_cheat_set_code,_cmd_cheat_get_code,_cmd_cheat_toggle_index,_cmd_cheat_get_code_state,_cmd_cheat_realloc,\
 -_cmd_cheat_get_size,_cmd_cheat_apply_cheats,EmscriptenSendCommand,EmscriptenReceiveCommandReply
-+_cmd_cheat_get_size,_cmd_cheat_apply_cheats,_retro_get_memory_data,_retro_get_memory_size,_retro_serialize,_retro_serialize_size,_retro_unserialize,_retro_cheat_reset,_retro_set_controller_port_device,_retrokit_set_input_active,_retrokit_set_joypad_button,_retrokit_set_analog_axis,_retrokit_get_video_frame_count,_retrokit_get_sram_revision,_retrokit_enable_save_file_events,EmscriptenSendCommand,EmscriptenReceiveCommandReply
++_cmd_cheat_get_size,_cmd_cheat_apply_cheats,_retro_get_memory_data,_retro_get_memory_size,_retro_serialize,_retro_serialize_size,_retro_unserialize,_retro_cheat_reset,_retro_set_controller_port_device,_retrokit_set_input_active,_retrokit_set_joypad_button,_retrokit_set_analog_axis,_retrokit_get_video_frame_count,_retrokit_get_sram_revision,_retrokit_enable_save_file_events,_retrokit_ra_status,_retrokit_ra_presence,_retrokit_ra_http_done,EmscriptenSendCommand,EmscriptenReceiveCommandReply
  
 -EXPORTS := callMain,FS,PATH,ERRNO_CODES,ENV,stringToNewUTF8,UTF8ToString,Browser,EmscriptenSendCommand,EmscriptenReceiveCommandReply
 +EXPORTS := callMain,cwrap,HEAPU8,FS,PATH,ERRNO_CODES,ENV,stringToNewUTF8,UTF8ToString,Browser,EmscriptenSendCommand,EmscriptenReceiveCommandReply
  
++# Build the native client in every RetroKit Libretro payload.
++ifeq ($(HAVE_NETWORKING),0)
++   $(error RetroKit Libretro requires HAVE_NETWORKING for the native achievements client)
++endif
++override HAVE_CHEEVOS := 1
++
  LIBS   := -s USE_ZLIB=1
  CFLAGS := -s USE_ZLIB=1
 diff --git a/runloop.c b/runloop.c
@@ -284,3 +290,189 @@ diff --git a/gfx/video_driver.c b/gfx/video_driver.c
  #endif
  
  const retro_video_refresh_t video_driver_frame_slot[CORE_INSTANCE_SLOTS] =
+diff --git a/cheevos/cheevos_client.c b/cheevos/cheevos_client.c
+--- a/cheevos/cheevos_client.c
++++ b/cheevos/cheevos_client.c
+@@ -25,6 +25,9 @@
+
+ #include <sys/stat.h>
+ #include <assert.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
+
+ #include "../frontend/frontend_driver.h"
+ #include "../tasks/tasks_internal.h"
+@@ -361,6 +364,50 @@
+ }
+ #endif
+
++#ifdef __EMSCRIPTEN__
++/* Browser HTTP is delegated on the client owner thread, not to POSIX sockets. */
++EMSCRIPTEN_KEEPALIVE void retrokit_ra_http_done(rc_client_http_task_data_t* taskdata,
++   int status, const char* body, size_t length)
++{
++   rc_api_server_response_t response;
++   memset(&response, 0, sizeof(response));
++   response.http_status_code = status;
++   response.body = body;
++   response.body_length = length;
++   taskdata->callback(&response, taskdata->callback_data);
++   free(taskdata);
++}
++
++EM_JS(void, retrokit_ra_http, (const char* url, const char* post,
++   rc_client_http_task_data_t* taskdata), {
++   const request = Module['retrokitRaRequest'];
++   const address = UTF8ToString(url);
++   const payload = post ? UTF8ToString(post) : null;
++   Promise.resolve().then(() => request ? request(address, payload) : null).then(
++      result => {
++         if (Module['retrokitRaClosed']) return;
++         if (!result || !result.body.length) {
++            _retrokit_ra_http_done(taskdata, result ? result.status : 0, 0, 0);
++            return;
++         }
++         const pointer = _malloc(result.body.length + 1);
++         if (!pointer) {
++            _retrokit_ra_http_done(taskdata, 0, 0, 0);
++            return;
++         }
++         HEAPU8.set(result.body, pointer);
++         HEAPU8[pointer + result.body.length] = 0;
++         try {
++            _retrokit_ra_http_done(taskdata, result.status, pointer, result.body.length);
++         } finally {
++            _free(pointer);
++         }
++      }, () => {
++         if (!Module['retrokitRaClosed']) _retrokit_ra_http_done(taskdata, 0, 0, 0);
++      });
++});
++#endif
++
+ void rcheevos_client_server_call(const rc_api_request_t* request,
+    rc_client_server_callback_t callback, void* callback_data, rc_client_t* client)
+ {
+@@ -384,6 +431,10 @@
+    taskdata->callback      = callback;
+    taskdata->callback_data = callback_data;
+
++#ifdef __EMSCRIPTEN__
++   retrokit_ra_http(request->url, request->post_data, taskdata);
++   return;
++#endif
+    if (request->post_data)
+    {
+       rcheevos_log_post_url(request->url, request->post_data);
+diff --git a/cheevos/cheevos.c b/cheevos/cheevos.c
+--- a/cheevos/cheevos.c
++++ b/cheevos/cheevos.c
+@@ -16,6 +16,9 @@
+
+ #include <string.h>
+ #include <ctype.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
+
+ #include <file/file_path.h>
+ #include <string/stdstring.h>
+@@ -83,6 +86,9 @@
+
+ #include "../tasks/tasks_internal.h"
+
++#ifdef __EMSCRIPTEN__
++#include "../deps/rcheevos/src/rc_client_internal.h"
++#endif
+ #include "../deps/rcheevos/include/rc_runtime.h"
+ #include "../deps/rcheevos/include/rc_runtime_types.h"
+ #include "../deps/rcheevos/include/rc_hash.h"
+@@ -700,8 +706,68 @@
+ #endif
+ }
+
++#ifdef __EMSCRIPTEN__
++/* Keep upstream's game identity, rule evaluator, session and submission logic. */
++EMSCRIPTEN_KEEPALIVE int retrokit_ra_status(void)
++{
++   if (!rcheevos_is_game_loaded())
++      return 0;
++   return rcheevos_hardcore_active() ? 2 : 1;
++}
++
++EMSCRIPTEN_KEEPALIVE const char* retrokit_ra_presence(void)
++{
++   static char presence[512];
++   presence[0] = '\0';
++   if (rcheevos_is_game_loaded())
++      rcheevos_get_richpresence(presence, sizeof(presence));
++   return presence;
++}
++
++EM_JS(void, retrokit_ra_event, (int kind, uint32_t id, uint32_t rank,
++   const char* score, const char* best), {
++   const emit = Module['retrokitRaEvent'];
++   if (emit) emit(kind, id >>> 0, rank >>> 0,
++      score ? UTF8ToString(score) : "", best ? UTF8ToString(best) : "");
++});
++#endif
++
+ static void rcheevos_client_event_handler(const rc_client_event_t* event, rc_client_t* client)
+ {
++#ifdef __EMSCRIPTEN__
++   switch (event->type)
++   {
++   case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
++      retrokit_ra_event(0, event->achievement->id, 0, NULL, NULL);
++      break;
++   case RC_CLIENT_EVENT_LEADERBOARD_STARTED:
++      retrokit_ra_event(1, event->leaderboard->id, 0, NULL, NULL);
++      break;
++   case RC_CLIENT_EVENT_LEADERBOARD_FAILED:
++      retrokit_ra_event(2, event->leaderboard->id, 0, NULL, NULL);
++      break;
++   case RC_CLIENT_EVENT_LEADERBOARD_SUBMITTED:
++   {
++      const rc_client_leaderboard_info_t* board =
++         (const rc_client_leaderboard_info_t*)event->leaderboard;
++      char score[32];
++      snprintf(score, sizeof(score), "%d", (int)board->value);
++      retrokit_ra_event(5, event->leaderboard->id, 0, score, NULL);
++      break;
++   }
++   case RC_CLIENT_EVENT_LEADERBOARD_SCOREBOARD:
++      retrokit_ra_event(3, event->leaderboard_scoreboard->leaderboard_id,
++         event->leaderboard_scoreboard->new_rank,
++         event->leaderboard_scoreboard->submitted_score,
++         event->leaderboard_scoreboard->best_score);
++      break;
++   case RC_CLIENT_EVENT_SERVER_ERROR:
++      retrokit_ra_event(4, event->server_error->related_id, 0, NULL, NULL);
++      break;
++   default:
++      break;
++   }
++#endif
+    switch (event->type)
+    {
+ #ifdef HAVE_GFX_WIDGETS
+@@ -2162,13 +2228,17 @@
+       rcheevos_locals.client = rc_client_create(rcheevos_client_read_memory, rcheevos_client_server_call);
+       rc_client_enable_logging(rcheevos_locals.client, RC_CLIENT_LOG_LEVEL_VERBOSE, rcheevos_client_log_message);
+       rc_client_set_event_handler(rcheevos_locals.client, rcheevos_client_event_handler);
++#ifdef __EMSCRIPTEN__
++      /* Upstream evaluates practice boards in Casual but will not submit them. */
++      rcheevos_locals.client->state.allow_leaderboards_in_softcore = 1;
++#endif
+       rc_client_set_get_time_millisecs_function(rcheevos_locals.client, rcheevos_client_get_time_millisecs);
+
+       {
+          const char* host = settings->arrays.cheevos_custom_host;
+          if (!host[0])
+          {
+-#ifdef HAVE_SSL
++#if defined(HAVE_SSL) || defined(__EMSCRIPTEN__)
+             host = "https://retroachievements.org";
+ #else
+             host = "http://retroachievements.org";

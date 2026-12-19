@@ -46,6 +46,9 @@ done < <(tr -d '\r' < "$patch_dir/play-web-release.series")
 # standalone Play! frontend needs equivalent hooks in its own binding layer.
 git -C "$play" apply "$root/patches/shared/retrokit-frame-counter.patch"
 cp "$patch_dir/play-web-retrokit.h" "$play/Source/ui_js/RetroKitBridge.h"
+for file in retrokit_achievement_runtime.h retrokit_achievement_runtime.cpp retrokit-achievement-runtime.cmake retrokit_restricted_session.h; do
+  cp "$root/patches/shared/$file" "$play/Source/ui_js/$file"
+done
 "${PYTHON:-python3}" - "$play" <<'PY'
 from pathlib import Path
 import sys
@@ -57,10 +60,31 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
 
 main = src / "Main.cpp"
+replace_once(main, "void setFrameLimit(int on)\n{",
+             '#include "retrokit_restricted_session.h"\n'
+             'static retrokit::RestrictedSession s_retrokitSession;\n\n'
+             'void setFrameLimit(int on)\n{\n'
+             '    if(s_retrokitSession.restricted() && on == 0) return;')
+replace_once(main, "void setLimiterMode(int m) {",
+             "void setLimiterMode(int m) { if(s_retrokitSession.restricted() && m != 0) return;")
+replace_once(main, "void bootElf(std::string path)\n{",
+             "void bootElf(std::string path)\n{\n"
+             "    if(s_retrokitSession.restricted()) return;\n"
+             "    s_retrokitSession.beginBoot();")
+replace_once(main, "void bootDiscImage(std::string path)\n{",
+             "void bootDiscImage(std::string path)\n{\n    s_retrokitSession.beginBoot();")
 replace_once(main, "int main(int argc, const char** argv)",
              '#include "RetroKitBridge.h"\n\nint main(int argc, const char** argv)')
 replace_once(main, "CPH_GenericInput::GetFactoryFunction()",
              "[]() { return new RetroKitPadHandler(); }")
+replace_once(main, "CPs2VmJs* g_virtualMachine = nullptr;",
+             "void retrokitPlayAchievementFrame();\nCPs2VmJs* g_virtualMachine = nullptr;")
+replace_once(main, "g_ps2webVblanks.fetch_add(1, std::memory_order_relaxed); });",
+             "g_ps2webVblanks.fetch_add(1, std::memory_order_relaxed); retrokitPlayAchievementFrame(); });")
+replace_once(src / "CMakeLists.txt", "target_link_libraries(Play PUBLIC ${UI_JS_PROJECT_LIBS})",
+             'include("${CMAKE_CURRENT_SOURCE_DIR}/retrokit-achievement-runtime.cmake")\n'
+             'target_compile_options(retrokit_achievement_runtime PRIVATE -pthread)\n'
+             'target_link_libraries(Play PUBLIC ${UI_JS_PROJECT_LIBS} retrokit_achievement_runtime)')
 replace_once(src / "CMakeLists.txt", "['ccall', 'FS', 'wasmMemory']",
              "['ccall', 'FS', 'wasmMemory', 'cwrap', 'HEAPU8']")
 PY

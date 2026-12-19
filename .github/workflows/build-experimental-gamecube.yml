@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube/gamecube-webgpu-ram.h', 'patches/shared/retrokit-frame-counter.patch') }}
+          key: gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-${{ hashFiles('.github/workflows/build-experimental-gamecube.yml', 'scripts/prepare-gamecube-webgpu.py', 'patches/gamecube/gamecube-webgpu-ram.h', 'patches/gamecube/gamecube-webgpu-achievement-*.h', 'patches/shared/retrokit_achievement_runtime.*', 'patches/shared/retrokit_restricted_session.h', 'patches/shared/retrokit-frame-counter.patch') }}
           restore-keys: |
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-${{ env.DOLPHIN_REF }}-${{ env.GAMECUBE_REF }}-
             gamecube-ccache-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-${{ env.EMSDK_VERSION }}-
@@ -73,11 +73,12 @@ jobs:
           test -s web/dolphin.wasm
           grep -q -F "_retrokit_get_video_frame_rate" web/dolphin.js
           node --input-type=module --check < web/dolphin.js
-          node -e 'const b=require("node:fs").readFileSync("web/dolphin.wasm"); new WebAssembly.Module(b); if(!b.includes(Buffer.from("retrokit-ram"))) throw Error("Missing RAM bridge")'
+          node -e 'const b=require("node:fs").readFileSync("web/dolphin.wasm"); new WebAssembly.Module(b); if(!b.includes(Buffer.from("retrokit-ram"))||!b.includes(Buffer.from("retrokit-ra-hash"))||!b.includes(Buffer.from("retrokit-ra-events"))||!b.includes(Buffer.from("retrokit-ra-restrict "))||!b.includes(Buffer.from("retrokit-ra-boards"))||!b.includes(Buffer.from("retrokit-ra-presence"))) throw Error("Missing RAM or RetroAchievements bridge")'
       - name: Stage the standalone GameCube player
         run: |
           mkdir -p dist-gamecube/web dist-gamecube/audio
           cp gamecube-src/LICENSE dist-gamecube/
+          cp gamecube-src/vendor/dolphin/Externals/rcheevos/rcheevos/LICENSE dist-gamecube/LICENSE-rcheevos.txt
           cp gamecube-src/web/{dolphin.js,dolphin.wasm,host-worker.js,gpu.js,shaders.js,shared.js,memory-budget.js,memory-card.js,state-files.js,state-slots.js,retrokit-bridge.js,retrokit-gamecube.js,retrokit-cards.js} dist-gamecube/web/
           if [ -s gamecube-src/web/dolphin.worker.js ]; then
             cp gamecube-src/web/dolphin.worker.js dist-gamecube/web/

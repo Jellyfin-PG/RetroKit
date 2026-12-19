@@ -127,6 +127,11 @@ export interface RetroKitConfig {
     token?: string;
     hardcore?: boolean;
     apiEndpoint?: string;
+    /** Use upstream RetroArch instead of the host evaluator for Libretro.
+     * The app must provide an authenticated, same-origin Connect proxy.
+     * Supply a RetroAchievements Connect token, not a website API key.
+     */
+    nativeLibretro?: NativeLibretroAchievementsConfig;
   };
 }
 
@@ -141,7 +146,61 @@ export interface CompanionFile {
 /**
  * Options provided when loading a game.
  */
+/** Optional local rule feeds for standalone runtimes. No network submission. */
+export interface StandaloneAchievementActivity {
+  leaderboards?: readonly { id: number; memAddr: string }[];
+  richPresence?: string;
+}
+
+export interface NativeLibretroAchievementsConfig {
+  endpoint: string;
+  username: string;
+  connectToken: string;
+}
+
+export type NativeLibretroAchievementEvent =
+  | {
+      type:
+        | 'triggered'
+        | 'leaderboardStarted'
+        | 'leaderboardCanceled'
+        | 'serverError';
+      id: number;
+    }
+  | { type: 'leaderboardFinished'; id: number; value: number }
+  | {
+      type: 'leaderboardAccepted';
+      id: number;
+      rank: number;
+      score: string;
+      best: string;
+    };
+
+export interface NativeLibretroAchievementState {
+  mode: 'loading' | 'casual' | 'hardcore';
+  richPresence: string | null;
+  overflow: boolean;
+  events: NativeLibretroAchievementEvent[];
+}
+
+export interface StandaloneLeaderboardEvents {
+  overflow: boolean;
+  events: Array<{
+    id: number;
+    /** 0 = started, 1 = canceled, 2 = finished. */
+    type: 0 | 1 | 2;
+    value: number;
+  }>;
+}
+
 export interface GameLoadOptions {
+  /**
+   * Opt in to pre-boot standalone runtime restrictions for compliance testing.
+   * Requires a fresh compatible Play! or Dolphin runtime. Does not authorize awards.
+   * @internal
+   */
+  standaloneRestrictedSession?: boolean;
+
   /** Explicit core ID to use instead of auto-detection. */
   core?: string;
 

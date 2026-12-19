@@ -60,3 +60,4 @@ export { md5 } from './utils/md5';
 export type { PatchFormat, PatchResult } from './utils/patcher/RomPatcher';
 // ROM Patching & Hashing Utilities
 export { RomPatcher } from './utils/patcher/RomPatcher';
+export { hashPs2Game } from './utils/ps2GameHash';

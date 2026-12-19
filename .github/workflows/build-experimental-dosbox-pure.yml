@@ -60,6 +60,9 @@ jobs:
       - name: Verify shared RetroKit FPS export
         run: python3 scripts/check-libretro-fps-export.py dist-cores
 
+      - name: Verify official native achievements client
+        run: node scripts/audit-libretro-achievements.mjs --require-native dist-cores
+
       - name: Upload dosbox_pure artifacts
         uses: actions/upload-artifact@v4
         with:

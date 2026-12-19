@@ -5,11 +5,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <future>
 #include <utility>
 #include "AppConfig.h"
 #include "PS2VM_Preferences.h"
 #include "../../retrokit_frame_counter.h"
+#include "retrokit_achievement_runtime.h"
 
 // Supplied by the pinned PS2WEB frontend. Retain its legacy embind API.
 int getTotalFrames();
@@ -34,6 +36,31 @@ namespace
 	};
 	std::array<Pad, PAD_COUNT> pads{};
 	std::future<bool> stateJob;
+	retrokit::AchievementRuntime achievementRuntime;
+	std::atomic<bool> achievementStateLoading{false};
+
+	bool readAchievementBytes(void* context, uint32_t address, uint8_t* target, uint32_t length)
+	{
+		constexpr uint32_t scratchBase = PS2::EE_BASE_RAM_SIZE;
+		constexpr uint32_t limit = scratchBase + PS2::EE_SPR_SIZE;
+		const auto* ee = static_cast<const Ee::CSubSystem*>(context);
+		if(!ee || address >= limit || length > limit - address) return false;
+		if(address < scratchBase)
+		{
+			if(!ee->m_ram) return false;
+			const auto mainLength = std::min(length, scratchBase - address);
+			std::memcpy(target, ee->m_ram + address, mainLength);
+			target += mainLength;
+			address += mainLength;
+			length -= mainLength;
+		}
+		if(length)
+		{
+			if(!ee->m_spr) return false;
+			std::memcpy(target, ee->m_spr + (address - scratchBase), length);
+		}
+		return true;
+	}
 
 	class RetroKitPadHandler final : public CPH_GenericInput
 	{
@@ -59,6 +86,13 @@ namespace
 	};
 }
 
+// Called by CPS2VM::OnNewFrame on the EE emulation thread, not the GS worker.
+void retrokitPlayAchievementFrame()
+{
+	if(!achievementStateLoading.load() && g_virtualMachine && g_virtualMachine->m_ee)
+		achievementRuntime.frame(readAchievementBytes, g_virtualMachine->m_ee.get());
+}
+
 EMSCRIPTEN_BINDINGS(RetroKitPlay)
 {
 	using namespace emscripten;
@@ -70,6 +104,52 @@ EMSCRIPTEN_BINDINGS(RetroKitPlay)
 		return g_virtualMachine && g_virtualMachine->m_ee && g_virtualMachine->m_ee->m_ram
 		    ? PS2::EE_BASE_RAM_SIZE : 0;
 	});
+	function("retrokitGetScratchpadPointer", +[]() -> uint32_t {
+		const auto* ee = g_virtualMachine ? g_virtualMachine->m_ee.get() : nullptr;
+		return ee ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ee->m_spr)) : 0;
+	});
+	function("retrokitClearAchievements", +[]() { achievementRuntime.clear(); });
+	function("retrokitAddAchievement", +[](uint32_t id, const std::string& rule) {
+		return achievementRuntime.add(id, rule.c_str());
+	});
+	function("retrokitAddLeaderboard", +[](uint32_t id, const std::string& rule) {
+        return !stateJob.valid() && achievementRuntime.addLeaderboard(id, rule.c_str());
+    });
+    function("retrokitSetRichPresence", +[](const std::string& script) {
+        return !stateJob.valid() && achievementRuntime.setRichPresence(script.c_str());
+    });
+    function("retrokitGetRichPresence", +[]() { return achievementRuntime.richPresence(); });
+    function("retrokitTakeLeaderboardEvents", +[]() {
+        const auto stream = achievementRuntime.takeLeaderboardEvents();
+        auto result = val::object();
+        auto events = val::array();
+        for(unsigned i = 0; i < stream.events.size(); ++i)
+        {
+            const auto& event = stream.events[i];
+            auto entry = val::object();
+            entry.set("id", event.id);
+            entry.set("type", static_cast<unsigned>(event.type));
+            entry.set("value", event.value);
+            events.set(i, entry);
+        }
+        result.set("events", events);
+        result.set("overflow", stream.overflow);
+        return result;
+    });
+	function("retrokitEnableAchievements", +[]() { achievementRuntime.enable(); });
+	function("retrokitTakeAchievementUnlocks", +[]() {
+		auto array = val::array();
+		const auto unlocked = achievementRuntime.takeTriggered();
+		for(unsigned index = 0; index < unlocked.size(); ++index)
+			array.set(index, unlocked[index]);
+		return array;
+	});
+	function("retrokitRestrictSession", +[]() {
+        if(!g_virtualMachine || stateJob.valid() || !s_retrokitSession.request()) return false;
+        setFrameLimit(1);
+        setLimiterMode(0);
+        return true;
+    });
 	function("retrokitDiscWorkerProtocol", +[]() { return 1; });
 	function("retrokitGetMemoryCardPath", +[](unsigned slot) -> std::string {
 		if(!g_virtualMachine || slot > 1) return {};
@@ -77,14 +157,25 @@ EMSCRIPTEN_BINDINGS(RetroKitPlay)
 		return CAppConfig::GetInstance().GetPreferencePath(preference).string();
 	});
 	function("retrokitBeginState", +[](std::string path, bool load) {
-		if(!g_virtualMachine || stateJob.valid()) return false;
+		if(!g_virtualMachine || stateJob.valid() || !s_retrokitSession.allowsStateOperation(load)) return false;
+		if(load)
+		{
+			achievementStateLoading.store(true);
+			achievementRuntime.resetProgress();
+		}
 		stateJob = load ? g_virtualMachine->LoadState(path) : g_virtualMachine->SaveState(path);
 		return true;
 	});
 	function("retrokitPollState", +[]() {
 		if(!stateJob.valid()) return -1;
 		if(stateJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return 0;
-		return stateJob.get() ? 1 : -1;
+		const bool success = stateJob.get();
+		if(achievementStateLoading.load())
+		{
+			achievementRuntime.resetProgress();
+			achievementStateLoading.store(false);
+		}
+		return success ? 1 : -1;
 	});
 	function("retrokitSetButton", +[](unsigned port, unsigned id, bool pressed) {
 		if(port >= pads.size() || id >= RETRO_BUTTONS.size()) return;

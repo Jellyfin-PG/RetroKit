@@ -3,10 +3,17 @@ import type {
   CoreOptionDefinition,
   FrameMetrics,
   GameLoadOptions,
+  StandaloneAchievementActivity,
+  StandaloneLeaderboardEvents,
 } from '../core/types';
+import { hashPs2Game } from '../utils/ps2GameHash';
 import { BaseCoreBridge } from './BaseCoreBridge';
 import type { AdapterContext } from './ICoreAdapter';
 import { PlayDiscImageDevice } from './PlayDiscImageDevice';
+
+// rcheevos flattens the EE's 32 MiB RAM and 16 KiB scratchpad into this range.
+const PS2_ACHIEVEMENT_SCRATCHPAD = 0x02000000;
+const PS2_ACHIEVEMENT_MEMORY_END = PS2_ACHIEVEMENT_SCRATCHPAD + 0x4000;
 
 interface KeyMapInfo {
   code: string;
@@ -40,6 +47,7 @@ export class PlayAdapter extends BaseCoreBridge {
   private _playModule: any = null;
   private _romBlob: Blob | null = null;
   private _stateBusy = false;
+  private _restrictedSession = false;
   private _frameSample?: { time: number; frames?: number; vblanks?: number };
   private _bootFileName: string | null = null;
   private _discDevice: PlayDiscImageDevice | null = null;
@@ -85,6 +93,15 @@ export class PlayAdapter extends BaseCoreBridge {
     options?: GameLoadOptions,
   ): Promise<void> {
     const fileName = options?.fileName || 'game.iso';
+    const restricted = options?.standaloneRestrictedSession === true;
+    if (restricted && !/\.iso$/i.test(fileName))
+      throw new Error('A restricted Play! session requires a PS2 ISO.');
+    if (this._restrictedSession && !restricted)
+      throw new Error(
+        'Start a new Play! runtime to leave a restricted session.',
+      );
+    await this.stopAchievementTracking();
+    this._bootFileName = null;
 
     if (typeof rom === 'string') {
       const resp = await fetch(rom, { headers: this.context?.fetchHeaders });
@@ -95,7 +112,13 @@ export class PlayAdapter extends BaseCoreBridge {
     } else if (rom instanceof Blob) {
       this._romBlob = rom;
     } else if (rom instanceof Uint8Array) {
-      this._romBlob = new Blob([rom.buffer as ArrayBuffer]);
+      const bytes =
+        rom.byteOffset === 0 &&
+        rom.byteLength === rom.buffer.byteLength &&
+        rom.buffer instanceof ArrayBuffer
+          ? rom.buffer
+          : (rom.slice().buffer as ArrayBuffer);
+      this._romBlob = new Blob([bytes]);
     } else {
       this._romBlob = new Blob([rom]);
     }
@@ -144,6 +167,14 @@ export class PlayAdapter extends BaseCoreBridge {
       }
     }
 
+    if (restricted && !this._restrictedSession) {
+      if (this._playModule.retrokitRestrictSession?.() !== true)
+        throw new Error(
+          'This Play! runtime cannot enforce pre-boot restrictions.',
+        );
+      this._restrictedSession = true;
+      this._frameLimit = true;
+    }
     if (options?.initialSram && !(await this.rawSetSram(options.initialSram))) {
       throw new Error('Could not restore the Play! memory card before boot.');
     }
@@ -173,6 +204,7 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override async restart(): Promise<void> {
+    await this.stopAchievementTracking();
     this._playModule?.retrokitResetInput?.();
     this._bootGame();
     this.start();
@@ -230,6 +262,7 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override async destroy(): Promise<void> {
+    await this.stopAchievementTracking();
     await super.destroy();
     if (this.context?.canvas && this.context.canvas.id === 'outputCanvas') {
       this.context.canvas.id = 'retrokit-canvas';
@@ -246,6 +279,7 @@ export class PlayAdapter extends BaseCoreBridge {
         } catch (_) {}
       }
       this._playModule = null;
+      this._restrictedSession = false;
       this.capabilities.pause = false;
       this.capabilities.saveStates = false;
     }
@@ -409,8 +443,199 @@ export class PlayAdapter extends BaseCoreBridge {
   public override rawSetOption(key: string, value: string): void {
     if (key !== 'frameLimiter' || (value !== 'true' && value !== 'false'))
       return;
+    if (this._restrictedSession && value === 'false') return;
     this._frameLimit = value === 'true';
     this._playModule?.setFrameLimit?.(this._frameLimit ? 1 : 0);
+  }
+
+  public supportsLiveAchievements(): boolean {
+    const mod = this._playModule;
+    return (
+      typeof mod?.retrokitClearAchievements === 'function' &&
+      typeof mod.retrokitAddAchievement === 'function' &&
+      typeof mod.retrokitEnableAchievements === 'function' &&
+      typeof mod.retrokitTakeAchievementUnlocks === 'function'
+    );
+  }
+
+  public async configureAchievementRules(
+    rules: readonly { id: number; memAddr: string }[],
+    {
+      leaderboards = [],
+      richPresence = '',
+    }: StandaloneAchievementActivity = {},
+  ): Promise<boolean> {
+    const mod = this._playModule;
+    if (!this.supportsLiveAchievements() || this._stateBusy) return false;
+    try {
+      mod.retrokitClearAchievements();
+      if (
+        (!rules.length && !leaderboards.length && !richPresence) ||
+        rules.length > 2048 ||
+        leaderboards.length > 256 ||
+        (richPresence &&
+          (richPresence.length > 131072 || richPresence.includes('\0')))
+      )
+        return false;
+      for (const { id, memAddr } of rules) {
+        if (
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          id > 0xffffffff ||
+          typeof memAddr !== 'string' ||
+          !memAddr.length ||
+          memAddr.includes('\0') ||
+          !mod.retrokitAddAchievement(id, memAddr)
+        ) {
+          mod.retrokitClearAchievements();
+          return false;
+        }
+      }
+      for (const { id, memAddr } of leaderboards) {
+        if (
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          id > 0xffffffff ||
+          typeof memAddr !== 'string' ||
+          !memAddr.length ||
+          memAddr.length > 32768 ||
+          memAddr.includes('\0') ||
+          mod.retrokitAddLeaderboard?.(id, memAddr) !== true
+        ) {
+          mod.retrokitClearAchievements();
+          return false;
+        }
+      }
+      if (
+        richPresence &&
+        mod.retrokitSetRichPresence?.(richPresence) !== true
+      ) {
+        mod.retrokitClearAchievements();
+        return false;
+      }
+      mod.retrokitEnableAchievements();
+      return true;
+    } catch {
+      await this.stopAchievementTracking();
+      return false;
+    }
+  }
+
+  public async getRichPresence(): Promise<string | null> {
+    try {
+      const value = this._playModule?.retrokitGetRichPresence?.();
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async drainLeaderboardEvents(): Promise<StandaloneLeaderboardEvents | null> {
+    try {
+      const result = this._playModule?.retrokitTakeLeaderboardEvents?.();
+      if (
+        !result ||
+        typeof result.overflow !== 'boolean' ||
+        !Array.isArray(result.events) ||
+        result.events.length > 1024 ||
+        (result.overflow && result.events.length)
+      )
+        return null;
+      if (
+        result.events.some(
+          (event: StandaloneLeaderboardEvents['events'][number]) =>
+            !event ||
+            !Number.isSafeInteger(event.id) ||
+            event.id <= 0 ||
+            event.id > 0xffffffff ||
+            ![0, 1, 2].includes(event.type) ||
+            !Number.isInteger(event.value) ||
+            event.value < -2147483648 ||
+            event.value > 2147483647,
+        )
+      )
+        return null;
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  public async drainAchievementUnlocks(): Promise<number[]> {
+    try {
+      const ids = this._playModule?.retrokitTakeAchievementUnlocks?.();
+      return Array.isArray(ids)
+        ? ids.filter(
+            (id) => Number.isSafeInteger(id) && id > 0 && id <= 0xffffffff,
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async stopAchievementTracking(): Promise<void> {
+    try {
+      this._playModule?.retrokitClearAchievements?.();
+    } catch {}
+  }
+
+  public async identifyAchievementMedia(): Promise<string | null> {
+    const blob = this._romBlob;
+    if (
+      !blob ||
+      !this._bootFileName ||
+      this._bootFileName.toLowerCase().endsWith('.elf')
+    ) {
+      return null;
+    }
+    try {
+      const identity = await hashPs2Game(blob);
+      return this._romBlob === blob && this._bootFileName ? identity : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public readAchievementMemory(
+    address: number,
+    length: number,
+  ): Uint8Array | null {
+    if (
+      !Number.isSafeInteger(address) ||
+      !Number.isSafeInteger(length) ||
+      address < 0 ||
+      length <= 0 ||
+      length > PS2_ACHIEVEMENT_MEMORY_END - address
+    ) {
+      return null;
+    }
+    const mainLength = Math.max(
+      0,
+      Math.min(length, PS2_ACHIEVEMENT_SCRATCHPAD - address),
+    );
+    const main = mainLength ? this.rawReadMemory(address, mainLength) : null;
+    if (mainLength && !main) return null;
+    if (mainLength === length) return main;
+
+    const mod = this._playModule;
+    const ptr = mod?.retrokitGetScratchpadPointer?.();
+    const memory = mod?.wasmMemory?.buffer ?? mod?.HEAPU8?.buffer;
+    const scratchOffset = Math.max(0, address - PS2_ACHIEVEMENT_SCRATCHPAD);
+    const scratchLength = length - mainLength;
+    if (
+      !ptr ||
+      !memory ||
+      ptr + scratchOffset + scratchLength > memory.byteLength
+    )
+      return null;
+
+    const scratch = new Uint8Array(memory, ptr + scratchOffset, scratchLength);
+    if (!main) return scratch.slice();
+    const result = new Uint8Array(length);
+    result.set(main);
+    result.set(scratch, mainLength);
+    return result;
   }
 
   public override rawGetMemorySize(): number {
@@ -446,6 +671,7 @@ export class PlayAdapter extends BaseCoreBridge {
   }
 
   public override async rawLoadState(data: Uint8Array): Promise<boolean> {
+    if (this._restrictedSession) return false;
     return (await this._transferState(data)) === true;
   }
 

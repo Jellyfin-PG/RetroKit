@@ -4,6 +4,10 @@ import type {
   CoreOptionDefinition,
   FrameMetrics,
   GameLoadOptions,
+  NativeLibretroAchievementState,
+  NativeLibretroAchievementsConfig,
+  StandaloneAchievementActivity,
+  StandaloneLeaderboardEvents,
 } from '../core/types';
 
 export interface AdapterContext {
@@ -18,6 +22,7 @@ export interface AdapterContext {
   onSaveCommit?: () => void;
   onSramDirty?: (data: Uint8Array | Record<string, Uint8Array>) => void;
   onLog?: (message: string, level?: 'info' | 'warn' | 'error') => void;
+  nativeLibretroAchievements?: NativeLibretroAchievementsConfig;
   retroAchievements?: {
     username?: string;
     token?: string;
@@ -67,6 +72,21 @@ export interface ICoreAdapter {
     length: number,
   ): Promise<Uint8Array | null>;
   setMemoryMirroring?(enabled: boolean): Promise<boolean>;
+
+  ownsNativeAchievements?(): boolean;
+  pollNativeAchievements?(): Promise<NativeLibretroAchievementState | null>;
+
+  // Standalone cores with native per-frame RetroAchievements evaluation.
+  supportsLiveAchievements?(): boolean;
+  identifyAchievementMedia?(): Promise<string | null>;
+  configureAchievementRules?(
+    rules: readonly { id: number; memAddr: string }[],
+    activity?: StandaloneAchievementActivity,
+  ): Promise<boolean>;
+  getRichPresence?(): Promise<string | null>;
+  drainLeaderboardEvents?(): Promise<StandaloneLeaderboardEvents | null>;
+  drainAchievementUnlocks?(): Promise<number[]>;
+  stopAchievementTracking?(): Promise<void>;
 
   // Battery SRAM / Memory Cards
   rawGetSram(): Promise<Uint8Array | Record<string, Uint8Array> | null>;

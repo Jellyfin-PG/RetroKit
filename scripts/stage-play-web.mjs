@@ -7,8 +7,8 @@ import { basename, join, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const [input, destination, ...options] = args;
-if (!input || !destination || options.some((arg) => !["--require-symbols", "--require-frame-counter"].includes(arg))) {
-  throw Error("Usage: node scripts/stage-play-web.mjs BUILD_DIRECTORY NEW_OUTPUT_DIRECTORY [--require-symbols] [--require-frame-counter]");
+if (!input || !destination || options.some((arg) => !["--require-symbols", "--require-frame-counter", "--require-achievements"].includes(arg))) {
+  throw Error("Usage: node scripts/stage-play-web.mjs BUILD_DIRECTORY NEW_OUTPUT_DIRECTORY [--require-symbols] [--require-frame-counter] [--require-achievements]");
 }
 let source = resolve(input);
 const output = resolve(destination);
@@ -34,6 +34,13 @@ const syntax = spawnSync(process.execPath, ["--input-type=module", "--check"], {
 });
 if (syntax.error) throw syntax.error;
 if (syntax.status !== 0) throw Error(syntax.stderr || "Play.js did not parse as an ES module");
+let license;
+if (options.includes("--require-achievements")) {
+  const file = process.env.RCHEEVOS_LICENSE;
+  if (!file) throw Error("RCHEEVOS_LICENSE must point to the pinned rcheevos LICENSE");
+  license = readFileSync(file, "utf8").trim();
+  if (!license.includes("RetroAchievements.org") || license.includes("*/")) throw Error("Unexpected rcheevos license");
+}
 const binary = readFileSync(join(source, "Play.wasm"));
 new WebAssembly.Module(binary);
 if (options.includes("--require-frame-counter") && !js.includes("_retrokit_get_video_frame_count")) {
@@ -48,6 +55,14 @@ const required = [
   "retrokitEePairFused", "retrokitEePairBuilds",
   "retrokitSetButton", "retrokitSetAxis", "retrokitResetInput",
 ];
+if (options.includes("--require-achievements")) {
+  required.push(
+    "retrokitGetScratchpadPointer", "retrokitClearAchievements",
+    "retrokitAddAchievement", "retrokitEnableAchievements", "retrokitTakeAchievementUnlocks",
+    "retrokitRestrictSession", "retrokitAddLeaderboard", "retrokitTakeLeaderboardEvents",
+    "retrokitSetRichPresence", "retrokitGetRichPresence",
+  );
+}
 const scratchOnly = [
   "retrokitQaPause", "retrokitQaStart", "retrokitQaHash",
   "retrokitSetEeTrace", "retrokitStartEeTrace", "retrokitSetEeDirectTrace",
@@ -76,9 +91,14 @@ const info = [
 const selected = files.map((file) => [join(source, file), file]);
 // Never mix a prior worker, symbols, or WebAssembly binary with a new release.
 mkdirSync(output);
-for (const [path, file] of selected) copyFileSync(path, join(output, file));
-const sums = selected.map(([path, file]) =>
-  `${createHash("sha256").update(readFileSync(path)).digest("hex")}  ${basename(file)}`);
+for (const [path, file] of selected) {
+  const target = join(output, file);
+  // Append the official notice without changing the compiler output line offsets.
+  if (file === "Play.js" && license) writeFileSync(target, js + "\n/*! rcheevos license\n" + license + "\n*/\n");
+  else copyFileSync(path, target);
+}
+const sums = selected.map(([, file]) =>
+  `${createHash("sha256").update(readFileSync(join(output, file))).digest("hex")}  ${basename(file)}`);
 writeFileSync(join(output, "SHA256SUMS"), sums.join("\n") + "\n");
 if (info.length) writeFileSync(join(output, "build-info.txt"),
   info.map(([key, value]) => `${key}=${value}`).join("\n") + "\n");

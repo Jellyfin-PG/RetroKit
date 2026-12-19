@@ -4,6 +4,8 @@ import type {
   CoreOptionDefinition,
   FrameMetrics,
   GameLoadOptions,
+  NativeLibretroAchievementEvent,
+  NativeLibretroAchievementState,
 } from '../core/types';
 import { LIBRETRO_CORE_OPTIONS } from '../data/libretroCoreOptions';
 import {
@@ -11,6 +13,7 @@ import {
   LIBRETRO_PLAYER_KEYMAPS,
 } from '../data/libretroInputMap';
 import { ArchiveExtractor } from '../utils/ArchiveExtractor';
+import { createNativeLibretroAchievements } from '../utils/nativeLibretroAchievements';
 import { BaseCoreBridge } from './BaseCoreBridge';
 import type { AdapterContext } from './ICoreAdapter';
 
@@ -34,6 +37,74 @@ export class LibretroAdapter extends BaseCoreBridge {
   public readonly capabilities: CoreCapabilities;
 
   private _module: any = null;
+  private _nativeRa: ReturnType<
+    typeof createNativeLibretroAchievements
+  > | null = null;
+  private _nativeRaEvents: NativeLibretroAchievementEvent[] = [];
+  private _nativeRaOverflow = false;
+
+  public ownsNativeAchievements(): boolean {
+    return (
+      this._nativeRa !== null &&
+      typeof this._module?.retrokitRaRequest === 'function'
+    );
+  }
+
+  public async getRichPresence(): Promise<string | null> {
+    if (!this.ownsNativeAchievements()) return null;
+    return this._module.cwrap('retrokit_ra_presence', 'string', [])() || null;
+  }
+
+  public async pollNativeAchievements(): Promise<NativeLibretroAchievementState | null> {
+    if (!this.ownsNativeAchievements()) return null;
+    const module = this._module;
+    const status = module._retrokit_ra_status();
+    const richPresence = await this.getRichPresence();
+    if (module !== this._module) return null;
+    const events = this._nativeRaEvents;
+    const overflow = this._nativeRaOverflow;
+    this._nativeRaEvents = [];
+    this._nativeRaOverflow = false;
+    return {
+      mode: status === 2 ? 'hardcore' : status === 1 ? 'casual' : 'loading',
+      richPresence,
+      overflow,
+      events,
+    };
+  }
+
+  private _recordNativeRaEvent(
+    kind: number,
+    id: number,
+    rank: number,
+    score: string,
+    best: string,
+  ): void {
+    if (!this._nativeRa) return;
+    if (this._nativeRaEvents.length >= 512) {
+      this._nativeRaOverflow = true;
+      return;
+    }
+    const type = (
+      [
+        'triggered',
+        'leaderboardStarted',
+        'leaderboardCanceled',
+        'leaderboardAccepted',
+        'serverError',
+        'leaderboardFinished',
+      ] as const
+    )[kind];
+    if (!type) return;
+    this._nativeRaEvents.push(
+      type === 'leaderboardAccepted'
+        ? { type, id, rank, score, best }
+        : type === 'leaderboardFinished'
+          ? { type, id, value: Number(score) }
+          : { type, id },
+    );
+  }
+
   private _saveStateScratch: {
     module: any;
     ptr: number;
@@ -253,6 +324,11 @@ export class LibretroAdapter extends BaseCoreBridge {
   }
 
   public override async destroy(): Promise<void> {
+    if (this._module) this._module.retrokitRaClosed = true;
+    this._nativeRa?.close();
+    this._nativeRa = null;
+    this._nativeRaEvents = [];
+    this._nativeRaOverflow = false;
     await super.destroy();
     this._forgetDirectInput();
     if (this._module) {
@@ -1514,6 +1590,12 @@ export class LibretroAdapter extends BaseCoreBridge {
     const ppssppAssets =
       this.id === 'ppsspp' ? await this._acquirePpssppAssets(baseUrl) : null;
 
+    this._nativeRa?.close();
+    const nativeConfig = this.context?.nativeLibretroAchievements;
+    this._nativeRa = nativeConfig
+      ? createNativeLibretroAchievements(nativeConfig, globalThis.location.href)
+      : null;
+    const nativeSession = this._nativeRa;
     const moduleOverrides: any = {
       canvas: this.context?.canvas,
       webglContextAttributes: {
@@ -1537,6 +1619,15 @@ export class LibretroAdapter extends BaseCoreBridge {
       },
       preRun: [
         (mod: any) => {
+          const enableNative =
+            nativeSession &&
+            typeof mod._retrokit_ra_http_done === 'function' &&
+            typeof mod._retrokit_ra_status === 'function' &&
+            typeof mod._retrokit_ra_presence === 'function';
+          if (enableNative) {
+            mod.retrokitRaRequest = nativeSession.request;
+            mod.retrokitRaEvent = this._recordNativeRaEvent.bind(this);
+          }
           if (mod.ENV) {
             mod.ENV.LIBRARY_PATH = corePath;
           }
@@ -1662,28 +1753,14 @@ export class LibretroAdapter extends BaseCoreBridge {
               'network_cmd_enable = "true"',
               'stdin_cmd_enable = "false"',
               'bundle_assets_extract_enable = "false"',
+              ...(enableNative
+                ? nativeSession.configLines
+                : ['cheevos_enable = "false"']),
               '',
             ].join('\n');
 
-            const ra = this.context?.retroAchievements;
-            let finalCfg = minimalCfg;
-            if (ra && ra.username) {
-              finalCfg += [
-                'cheevos_enable = "true"',
-                `cheevos_username = "${ra.username}"`,
-                `cheevos_token = "${ra.token || ''}"`,
-                `cheevos_password = "${ra.token || ''}"`,
-                `cheevos_hardcore_mode_enable = "${ra.hardcore ? 'true' : 'false'}"`,
-                'cheevos_badges_enable = "true"',
-                'cheevos_visibility_summary = "true"',
-                'cheevos_visibility_unlock = "true"',
-                'cheevos_visibility_mastery = "true"',
-                '',
-              ].join('\n');
-            }
-
             try {
-              mod.FS.writeFile(cfgPath, finalCfg);
+              mod.FS.writeFile(cfgPath, minimalCfg);
             } catch (_) {}
 
             // Pre-seed retroarch-core-options.cfg with core defaults + any saved user options
@@ -1781,6 +1858,12 @@ export class LibretroAdapter extends BaseCoreBridge {
       const module = await factory(moduleOverrides);
       this._releaseSaveStateScratch();
       this._module = module;
+      if (nativeSession && !this.ownsNativeAchievements()) {
+        this.context?.onLog?.(
+          'This core build does not expose native RetroAchievements.',
+          'warn',
+        );
+      }
     } catch (err: any) {
       // If direct CDN import was attempted and failed due to CORS, attempt the local Vite proxy
       if (

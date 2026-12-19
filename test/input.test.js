@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   buildRetroArchInputConfigLines,
   EmulatorJSAdapter,
   CoreRegistry,
   GameCubeAdapter,
+  hashPs2Game,
   LIBRETRO_PLAYER_KEYMAPS,
   LibretroAdapter,
   LoveAdapter,
@@ -479,4 +481,129 @@ test('Play! counts across the signed native GS counter boundary', () => {
   adapter.rawGetFrameMetrics(0);
   frameCounter = -0x7ffffffe;
   assert.equal(adapter.rawGetFrameMetrics(1000).fps, 4);
+});
+
+function createPs2AchievementDisc(bootName = 'SLUS_999.99') {
+  const sector = 2048;
+  const disc = Buffer.alloc(30 * sector);
+  const executable = Buffer.alloc(3 * sector - 7);
+  executable.set([0x7f, 0x45, 0x4c, 0x46]);
+  for (let i = 4; i < executable.length; i++) executable[i] = (i * 17) & 0xff;
+  const cnf = Buffer.from('BOOT2 = cdrom0:\\' + bootName + ';1\r\nVER = 1.00\r\n');
+  const record = (name, lba, size, directory = false) => {
+    const id = Buffer.from(name);
+    const entry = Buffer.alloc(33 + id.length + (id.length % 2 === 0 ? 1 : 0));
+    entry[0] = entry.length;
+    entry.writeUInt32LE(lba, 2);
+    entry.writeUInt32BE(lba, 6);
+    entry.writeUInt32LE(size, 10);
+    entry.writeUInt32BE(size, 14);
+    entry[25] = directory ? 2 : 0;
+    entry.writeUInt16LE(1, 28);
+    entry.writeUInt16BE(1, 30);
+    entry[32] = id.length;
+    id.copy(entry, 33);
+    return entry;
+  };
+  disc[16 * sector] = 1;
+  disc.write('CD001', 16 * sector + 1);
+  disc[16 * sector + 6] = 1;
+  disc.writeUInt16LE(sector, 16 * sector + 128);
+  disc.writeUInt16BE(sector, 16 * sector + 130);
+  record('\0', 20, sector, true).copy(disc, 16 * sector + 156);
+  Buffer.concat([
+    record('\0', 20, sector, true),
+    record('\x01', 20, sector, true),
+    record('SYSTEM.CNF;1', 22, cnf.length),
+    record(bootName.toUpperCase() + ';1', 24, executable.length),
+  ]).copy(disc, 20 * sector);
+  cnf.copy(disc, 22 * sector);
+  executable.copy(disc, 24 * sector);
+  return { disc, executable, sector };
+}
+
+test('Play! matches the mounted PS2 boot executable, not a partial ROM or metadata', async () => {
+  const { disc, executable, sector } = createPs2AchievementDisc('Slus_999.99');
+  const expected = createHash('md5').update('Slus_999.99').update(executable).digest('hex');
+  assert.equal(await hashPs2Game(disc), expected);
+  disc[29 * sector] = 123;
+  const adapter = new PlayAdapter();
+  adapter._romBlob = new Blob([disc]);
+  adapter._bootFileName = 'fixture.iso';
+  assert.equal(await adapter.identifyAchievementMedia(), expected);
+  adapter._bootFileName = 'fixture.elf';
+  assert.equal(await adapter.identifyAchievementMedia(), null);
+  assert.notEqual(await hashPs2Game(createPs2AchievementDisc().disc), expected);
+  await assert.rejects(hashPs2Game(disc.subarray(0, 25 * sector)), /truncated/i);
+  await assert.rejects(hashPs2Game(new Uint8Array(65536)), /2048-byte-sector/i);
+});
+
+test('Play! maps EE and scratchpad into RetroAchievements logical addresses', () => {
+  const adapter = new PlayAdapter();
+  const scratch = 0x02000000;
+  const memory = new ArrayBuffer(scratch + 0x4020);
+  const bytes = new Uint8Array(memory);
+  bytes.set([3, 4], 8 + scratch - 2);
+  bytes.set([5, 6], 16 + scratch);
+  adapter._playModule = {
+    wasmMemory: { buffer: memory },
+    retrokitGetRamPointer: () => 8,
+    retrokitGetRamSize: () => scratch,
+    retrokitGetScratchpadPointer: () => 16 + scratch,
+  };
+  assert.deepEqual(adapter.readAchievementMemory(scratch - 2, 4), Uint8Array.of(3, 4, 5, 6));
+  assert.deepEqual(adapter.readAchievementMemory(scratch, 2), Uint8Array.of(5, 6));
+  assert.equal(adapter.readAchievementMemory(scratch + 0x3fff, 2), null);
+  assert.equal(adapter.readAchievementMemory(scratch, -1), null);
+  assert.equal(adapter.readAchievementMemory(-1, 1), null);
+  delete adapter._playModule.retrokitGetScratchpadPointer;
+  assert.equal(adapter.readAchievementMemory(scratch, 2), null);
+  assert.deepEqual(adapter.readAchievementMemory(scratch - 2, 2), Uint8Array.of(3, 4));
+});
+
+test('Play! enables native achievement rules atomically and drains only valid IDs', async () => {
+  const adapter = new PlayAdapter();
+  assert.equal(adapter.supportsLiveAchievements(), false);
+  assert.equal(await adapter.configureAchievementRules([{ id: 1, memAddr: '0xH01=1' }]), false);
+  const calls = [];
+  adapter._playModule = {
+    retrokitClearAchievements: () => { calls.push('clear'); },
+    retrokitAddAchievement: (id, code) => { calls.push([id, code]); return id !== 2; },
+    retrokitEnableAchievements: () => { calls.push('enable'); },
+    retrokitTakeAchievementUnlocks: () => [1, -2, '3', 2 ** 32, 7],
+  };
+  assert.equal(adapter.supportsLiveAchievements(), true);
+  assert.equal(await adapter.configureAchievementRules([{ id: 1, memAddr: '0xH01=1' }]), true);
+  assert.deepEqual(calls, ['clear', [1, '0xH01=1'], 'enable']);
+  assert.deepEqual(await adapter.drainAchievementUnlocks(), [1, 7]);
+  calls.length = 0;
+  assert.equal(await adapter.configureAchievementRules([
+    { id: 1, memAddr: '0xH01=1' }, { id: 2, memAddr: 'invalid' },
+  ]), false);
+  assert.deepEqual(calls, ['clear', [1, '0xH01=1'], [2, 'invalid'], 'clear']);
+});
+
+test('Play! collects leaderboard and presence output without submitting it', async () => {
+  const adapter = new PlayAdapter();
+  const calls = [];
+  const events = { overflow: false, events: [{ id: 9, type: 2, value: -1 }] };
+  adapter._playModule = {
+    retrokitClearAchievements: () => calls.push('clear'),
+    retrokitAddAchievement: () => true,
+    retrokitEnableAchievements: () => calls.push('enable'),
+    retrokitTakeAchievementUnlocks: () => [],
+    retrokitAddLeaderboard: (id, rule) => { calls.push([id, rule]); return true; },
+    retrokitSetRichPresence: (script) => { calls.push(script); return true; },
+    retrokitGetRichPresence: () => 'Score 42',
+    retrokitTakeLeaderboardEvents: () => events,
+  };
+  const activity = { leaderboards: [{ id: 9, memAddr: 'board' }], richPresence: 'Display:\nScore' };
+  assert.equal(await adapter.configureAchievementRules([], activity), true);
+  assert.deepEqual(calls, ['clear', [9, 'board'], activity.richPresence, 'enable']);
+  assert.equal(await adapter.getRichPresence(), 'Score 42');
+  assert.deepEqual(await adapter.drainLeaderboardEvents(), events);
+  events.events[0].value = 2 ** 31;
+  assert.equal(await adapter.drainLeaderboardEvents(), null);
+  delete adapter._playModule.retrokitAddLeaderboard;
+  assert.equal(await adapter.configureAchievementRules([], activity), false);
 });

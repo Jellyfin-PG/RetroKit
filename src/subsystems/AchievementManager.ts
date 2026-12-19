@@ -398,6 +398,7 @@ export class AchievementManager implements IAchievementManager {
     achievementId: number,
     apiEndpoint = this._defaultApi,
   ): Promise<boolean> {
+    if (this._getAdapter()?.ownsNativeAchievements?.()) return false;
     if (this._metadataOnly || this._unlockedIds.has(achievementId))
       return false;
     this._unlockedIds.add(achievementId);

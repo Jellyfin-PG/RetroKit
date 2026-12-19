@@ -14,6 +14,8 @@ import type {
   EmuEventMap,
   GameLoadOptions,
   RetroKitConfig,
+  StandaloneAchievementActivity,
+  StandaloneLeaderboardEvents,
 } from './core/types';
 import {
   AchievementManager,
@@ -183,6 +185,15 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
 
     // Resolve target core
     const coreMeta = this._resolveCore(options);
+    if (
+      options?.standaloneRestrictedSession &&
+      coreMeta?.family !== 'play' &&
+      coreMeta?.family !== 'dolphin'
+    ) {
+      throw new Error(
+        'Restricted standalone sessions require Play! or Dolphin.',
+      );
+    }
     if (!coreMeta) {
       throw new Error(
         `[RetroKit] Could not determine emulator core for: ${options?.fileName || 'ROM'}`,
@@ -370,6 +381,8 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
         this.emit('sramModified', { data }),
       onLog: (message: string, level: 'info' | 'warn' | 'error' = 'info') =>
         this.emit('log', { message, level }),
+      nativeLibretroAchievements:
+        this._config.retroAchievements?.nativeLibretro,
       retroAchievements:
         this.achievements.isLoggedIn && this.achievements.user
           ? {
@@ -427,6 +440,62 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
     this._startFpsMonitoring();
     (this.video as any).updateLayout?.();
     this.emit('ready', { core: coreMeta.id, gameId });
+  }
+
+  /** Identify the mounted image for a standalone native achievement runtime. */
+  public async identifyAchievementMedia(): Promise<string | null> {
+    const core = this._adapter;
+    if (
+      !core?.identifyAchievementMedia ||
+      !core.configureAchievementRules ||
+      !core.drainAchievementUnlocks ||
+      !core.stopAchievementTracking ||
+      core.supportsLiveAchievements?.() === false
+    )
+      return null;
+    const hash = await core.identifyAchievementMedia();
+    return this._adapter === core && hash && /^[0-9a-f]{32}$/i.test(hash)
+      ? hash.toLowerCase()
+      : null;
+  }
+
+  public async configureAchievementRules(
+    rules: readonly { id: number; memAddr: string }[],
+    activity?: StandaloneAchievementActivity,
+  ): Promise<boolean> {
+    const core = this._adapter;
+    if (!core?.configureAchievementRules) return false;
+    const loaded = await core.configureAchievementRules(rules, activity);
+    return this._adapter === core && loaded;
+  }
+
+  /** Drain upstream events and read the current native session status. */
+  public async pollNativeAchievements() {
+    const core = this._adapter;
+    const state = await core?.pollNativeAchievements?.();
+    return this._adapter === core ? (state ?? null) : null;
+  }
+
+  public async getRichPresence(): Promise<string | null> {
+    const core = this._adapter;
+    const result = await core?.getRichPresence?.();
+    return this._adapter === core ? (result ?? null) : null;
+  }
+
+  public async drainLeaderboardEvents(): Promise<StandaloneLeaderboardEvents | null> {
+    const core = this._adapter;
+    const result = await core?.drainLeaderboardEvents?.();
+    return this._adapter === core ? (result ?? null) : null;
+  }
+
+  public async drainAchievementUnlocks(): Promise<number[]> {
+    const core = this._adapter;
+    const result = await core?.drainAchievementUnlocks?.();
+    return this._adapter === core ? (result ?? []) : [];
+  }
+
+  public async stopAchievementTracking(): Promise<void> {
+    await this._adapter?.stopAchievementTracking?.();
   }
 
   /** On a Worker, copy only these bytes rather than starting a full RAM mirror. */
@@ -810,6 +879,7 @@ export class RetroKit extends EventEmitter<EmuEventMap> {
         );
       default:
         if (
+          !this._config.retroAchievements?.nativeLibretro &&
           this._config.useWorker &&
           WorkerLibretroAdapter.isSupported(this._config.canvas)
         ) {

@@ -30,6 +30,13 @@ jobs:
           path: ps2web
           persist-credentials: false
 
+      - uses: actions/checkout@v4
+        with:
+          repository: RetroAchievements/rcheevos
+          ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
+          path: rcheevos
+          persist-credentials: false
+
       - name: Fetch pinned Play! and apply the PS2WEB performance patches
         run: bash scripts/prepare-play-web.sh ps2web play-src
 
@@ -50,14 +57,15 @@ jobs:
       - name: Build the standalone Play! browser runtime
         working-directory: play-src
         run: |
-          emcmake cmake --preset wasm-ninja -DCMAKE_C_FLAGS=-msimd128 -DCMAKE_CXX_FLAGS=-msimd128 -DCMAKE_EXE_LINKER_FLAGS=--emit-symbol-map
+          emcmake cmake --preset wasm-ninja -DRCHEEVOS_SOURCE_DIR="$GITHUB_WORKSPACE/rcheevos" -DCMAKE_C_FLAGS=-msimd128 -DCMAKE_CXX_FLAGS=-msimd128 -DCMAKE_EXE_LINKER_FLAGS=--emit-symbol-map
           cmake --build --preset wasm-ninja-release --target Play --parallel "$(nproc)"
 
       - name: Verify and stage Play! runtime
         run: |
           export PLAY_SRC_SHA="$(git -C play-src rev-parse HEAD)"
           export PLAY_CODEGEN_SHA="$(git -C play-src/deps/CodeGen rev-parse HEAD)"
-          node scripts/stage-play-web.mjs play-src/build_cmake/build/wasm-ninja/Source/ui_js dist-play --require-symbols --require-frame-counter
+          export RCHEEVOS_LICENSE="$GITHUB_WORKSPACE/rcheevos/LICENSE"
+          node scripts/stage-play-web.mjs play-src/build_cmake/build/wasm-ninja/Source/ui_js dist-play --require-symbols --require-frame-counter --require-achievements
 
       - uses: actions/upload-artifact@v4
         with:
